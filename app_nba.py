@@ -15,7 +15,7 @@ except ImportError:
     NBA_API_AVAILABLE = False
 
 # --- Configuración de la Aplicación ---
-st.set_page_config(layout="wide", page_title="Análisis NBA")
+st.set_page_config(layout="wide", page_title="NBA PORT")
 
 # --- Función para obtener la temporada actual automáticamente ---
 def obtener_temporada_actual():

@@ -2,7 +2,12 @@
 Aplicación principal de Streamlit para Análisis de Datos NBA
 """
 
+import pandas as pd
 import streamlit as st
+
+from nba_api.stats.endpoints import scoreboardv2
+from datetime import datetime
+from nba_api.stats.endpoints import boxscoretraditionalv2
 
 from config import (
     APP_TITLE,
@@ -38,9 +43,72 @@ st.set_page_config(
 # Aplicar estilos personalizados
 apply_custom_styles()
 
+def mostrar_stats_partido():
+    """Muestra el boxscore del partido seleccionado."""
+    if 'partido_seleccionado' not in st.session_state:
+        return # Si no hay partido seleccionado, no hace nada
 
+    game_id = st.session_state.partido_seleccionado
+    titulo = st.session_state.nombres_partido
 
+    st.markdown(f"##  Estadísticas: {titulo}")
+    
+    with st.spinner("Cargando estadísticas en vivo..."):
+        try:
+            # Obtenemos el BoxScore (estadísticas detalladas)
+            box = boxscoretraditionalv2.BoxScoreTraditionalV2(game_id=game_id)
+            stats = box.get_data_frames()[0] # [0] son los jugadores
 
+            # Limpiamos un poco los datos para que se vean bien
+            columnas_ver = ['PLAYER_NAME', 'TEAM_ABBREVIATION', 'MIN', 'PTS', 'REB', 'AST', 'STL', 'BLK', 'FG_PCT']
+            stats_filtradas = stats[columnas_ver].dropna(subset=['MIN'])
+
+            # Mostramos en pestañas por equipo
+            equipo_vis = stats_filtradas['TEAM_ABBREVIATION'].unique()[0]
+            equipo_loc = stats_filtradas['TEAM_ABBREVIATION'].unique()[1]
+
+            t1, t2 = st.tabs([f" {equipo_vis}", f" {equipo_loc}"])
+            
+            with t1:
+                st.dataframe(stats_filtradas[stats_filtradas['TEAM_ABBREVIATION'] == equipo_vis], use_container_width=True)
+            with t2:
+                st.dataframe(stats_filtradas[stats_filtradas['TEAM_ABBREVIATION'] == equipo_loc], use_container_width=True)
+
+            if st.button("Cerrar estadísticas"):
+                del st.session_state.partido_seleccionado
+                st.rerun()
+
+        except Exception as e:
+            st.error("Estadísticas no disponibles aún para este partido.")
+
+def render_partidos_hoy_sidebar():
+    st.sidebar.markdown("---")
+    st.sidebar.markdown("### 📅 PARTIDOS DE HOY")
+    
+    try:
+        hoy = datetime.now().strftime('%Y-%m-%d')
+        sb = scoreboardv2.ScoreboardV2(game_date=hoy)
+        juegos = sb.get_dict()['resultSets'][0]['rowSet']
+        
+        if not juegos:
+            st.sidebar.info("No hay partidos hoy.")
+            return
+
+        for juego in juegos:
+            game_id = juego[2]
+            game_code = juego[5]
+            teams = game_code.split('/')[-1]
+            vis, loc = teams[:3], teams[3:]
+            estado = juego[4]
+
+            # Al hacer clic, guardamos el ID y cambiamos el modo de vista
+            if st.sidebar.button(f"{vis} @ {loc}", key=f"btn_{game_id}", use_container_width=True, help=estado):
+                st.session_state.partido_seleccionado = game_id
+                st.session_state.nombres_partido = f"{vis} vs {loc}"
+                st.rerun() # Forzamos recarga para cambiar la vista inmediatamente
+                
+    except Exception as e:
+        st.sidebar.error("Error al cargar partidos.")
 
 
 
@@ -55,9 +123,9 @@ def render_comparison_tabs(comparacion_df, equipo_a, equipo_b):
         equipo_b (str): Nombre del equipo B
     """
     tab1, tab2, tab3 = st.tabs([
-        "📊 COMPARATIVA",
-        "⚡ EFICIENCIA",
-        "🎯 CREACIÓN"
+        "COMPARATIVA",
+        "EFICIENCIA",
+        " CREACIÓN"
     ])
     
     # Pestaña 1: Tabla Completa
@@ -100,7 +168,7 @@ def render_comparison_tabs(comparacion_df, equipo_a, equipo_b):
             fig_p3 = crear_grafico_3p(comparacion_df, equipo_a, equipo_b)
             st.plotly_chart(fig_p3, use_container_width=True)
         
-        with st.expander("ℹ️ Explicación de Métricas"):
+        with st.expander("ℹExplicación de Métricas"):
             st.markdown("""
             - **AST/TO**: Relación entre asistencias y pérdidas. Valores más altos indican mejor manejo del balón
             - **3P%**: Porcentaje de efectividad en tiros de 3 puntos. Crítico en el baloncesto moderno
@@ -118,7 +186,7 @@ def render_prediction_section(datos_a, datos_b, equipo_a, equipo_b):
         equipo_b (str): Nombre del equipo B
     """
     st.markdown("---")
-    st.markdown("## 🔮 Predicción de Resultado")
+    st.markdown("## Predicción de Resultado")
     
     # Calcular ratings netos
     net_rating_a = calcular_net_rating(datos_a['Rating Ofensivo'], datos_a['Rating Defensivo'])
@@ -163,7 +231,7 @@ def render_prediction_section(datos_a, datos_b, equipo_a, equipo_b):
         st.markdown("</div>", unsafe_allow_html=True)
     
     # Barra de probabilidad visual
-    st.markdown("### 📊 Visualización de Probabilidades")
+    st.markdown("###  Visualización de Probabilidades")
     prob_diff = abs(prob_a_porc - prob_b_porc)
     
     if prob_diff < 5:
@@ -190,7 +258,7 @@ def render_prediction_section(datos_a, datos_b, equipo_a, equipo_b):
     """, unsafe_allow_html=True)
     
     # Información adicional
-    with st.expander("ℹ️ Sobre el Modelo de Predicción"):
+    with st.expander("ℹ Sobre el Modelo de Predicción"):
         st.markdown(f"""
         **Metodología:**
         - Este modelo utiliza el **Rating Neto** (Rating Ofensivo - Rating Defensivo) para predecir resultados
@@ -207,9 +275,8 @@ def render_prediction_section(datos_a, datos_b, equipo_a, equipo_b):
 
 def main():
     """Función principal de la aplicación."""
-    # El header se renderizará después de seleccionar los equipos
     
-    # Obtener temporada seleccionada (temporal, antes de obtener datos)
+    # 1. Configuración inicial de temporada
     temporada_actual = obtener_temporada_actual()
     temporada_inicial = temporada_actual
     if not validar_temporada_disponible(temporada_actual):
@@ -217,18 +284,27 @@ def main():
         año_anterior = año_inicio - 1
         temporada_inicial = f"{año_anterior}-{str(año_inicio)[-2:]}"
     
-    # Renderizar sidebar (sin datos aún para obtener selección de temporada)
-    # Primero necesitamos obtener una temporada inicial para el sidebar
     temporadas_disponibles = generar_lista_temporadas(temporada_inicial, NUM_TEMPORADAS_RECIENTES)
     try:
         indice_default = temporadas_disponibles.index(temporada_inicial)
     except ValueError:
         indice_default = 0
+
+    # ==========================================
+    # SIDEBAR: LOGO Y CONFIGURACIÓN
+    # ==========================================
     
-    # Sidebar estilo betting
+    # 2. Logo local
+    try:
+        st.sidebar.image("assets/LOGOSIDE.PNG", use_container_width=True)
+    except:
+        st.sidebar.error("⚠️ No se encontró LOGOSIDE.PNG en assets")
+        
+    st.sidebar.markdown("---")
+
+    # 3. Configuración de la Sidebar
     st.sidebar.markdown("### ⚙️ CONFIG")
     
-    # Badge de temporada estilo neon
     st.sidebar.markdown(f"""
     <div style='text-align: center; padding: 0.75rem; background: #0f1422; border: 1px solid #00ff88; 
     border-radius: 8px; color: #00ff88; margin-bottom: 1rem;'>
@@ -238,100 +314,75 @@ def main():
     """, unsafe_allow_html=True)
     
     temporada_seleccionada = st.sidebar.selectbox(
-        "📅 TEMPORADA",
+        "TEMPORADA",
         temporadas_disponibles,
-        index=indice_default,
-        help="Selecciona la temporada a analizar"
+        index=indice_default
     )
     
+    # 4. Partidos de Hoy (Botones interactivos)
+    render_partidos_hoy_sidebar()
+    
     st.sidebar.markdown("---")
     
-    # Información de datos estilo compacto
-    st.sidebar.markdown("""
-    <div style='background: #0f1422; padding: 0.75rem; border-radius: 8px; border: 1px solid #1a2332;'>
-        <div style='font-weight: 600; margin-bottom: 0.25rem; color: #00d9ff; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.5px;'>Fuente</div>
-        <div style='font-size: 0.7rem; color: #b4b4ff;'>
-            API Oficial NBA<br/>stats.nba.com
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
-    
-    # Botón para forzar actualización estilo neon
-    st.sidebar.markdown("---")
-    if st.sidebar.button("🔄 ACTUALIZAR", use_container_width=True):
+    if st.sidebar.button("ACTUALIZAR DATOS", use_container_width=True):
         obtener_datos_nba.clear()
         validar_temporada_disponible.clear()
         st.rerun()
-    
-    # Obtener datos con la temporada seleccionada
-    df_nba_raw = obtener_datos_nba(temporada=temporada_seleccionada)
-    
-    if df_nba_raw.empty:
-        st.error("❌ No se pudieron obtener los datos. Por favor, verifica tu conexión e intenta nuevamente.")
-        st.stop()
-    
-    # Procesar datos
-    df_nba = procesar_datos_nba(df_nba_raw)
-    
-    # Selección de equipos estilo betting
-    st.sidebar.markdown("### 🏀 EQUIPOS")
-    equipos_disponibles = sorted(df_nba['Equipo'].unique().tolist())
-    
-    equipo_a = st.sidebar.selectbox(
-        "EQUIPO A",
-        equipos_disponibles,
-        index=equipos_disponibles.index(DEFAULT_TEAM_A) if DEFAULT_TEAM_A in equipos_disponibles else 0,
-        help="Primer equipo"
-    )
-    
-    st.sidebar.markdown("<div style='text-align: center; font-size: 1rem; margin: 0.5rem 0; color: #00d9ff; font-weight: 700; letter-spacing: 2px;'>VS</div>", unsafe_allow_html=True)
-    
-    default_index_b = equipos_disponibles.index(DEFAULT_TEAM_B) if DEFAULT_TEAM_B in equipos_disponibles else 1
-    equipo_b = st.sidebar.selectbox(
-        "EQUIPO B",
-        equipos_disponibles,
-        index=default_index_b,
-        help="Segundo equipo"
-    )
-    
-    # Filtrar datos de los equipos seleccionados
-    datos_a = df_nba[df_nba['Equipo'] == equipo_a].iloc[0]
-    datos_b = df_nba[df_nba['Equipo'] == equipo_b].iloc[0]
-    
-    # Renderizar header
-    render_simple_header(equipo_a, equipo_b, temporada_seleccionada)
-    
-    # Calcular ratings netos y probabilidades para el Bento Grid
-    net_rating_a = calcular_net_rating(datos_a['Rating Ofensivo'], datos_a['Rating Defensivo'])
-    net_rating_b = calcular_net_rating(datos_b['Rating Ofensivo'], datos_b['Rating Defensivo'])
-    prob_a = predecir_probabilidad(net_rating_a, net_rating_b)
-    prob_b = 1 - prob_a
-    
-    # Renderizar Bento Grid con información clave
-    render_bento_grid(datos_a, datos_b, equipo_a, equipo_b, net_rating_a, net_rating_b, prob_a, prob_b)
-    
-    # Preparar comparación
-    comparacion_df = preparar_comparacion(datos_a, datos_b, equipo_a, equipo_b)
-    
-    # Renderizar tabs de comparación
-    render_comparison_tabs(comparacion_df, equipo_a, equipo_b)
-    
-    # Renderizar sección de predicción (simplificada, ya está en Bento Grid)
-    st.markdown("---")
-    with st.expander("ℹ️ Información del Modelo de Predicción", expanded=False):
-        st.markdown(f"""
-        **Metodología:**
-        - Modelo basado en **Rating Neto** (Rating Ofensivo - Rating Defensivo)
-        - Función logística que considera la diferencia entre ratings
-        - **{equipo_a}**: Rating Neto {net_rating_a:+.2f}
-        - **{equipo_b}**: Rating Neto {net_rating_b:+.2f}
-        
-        **Limitaciones:**
-        - No considera factores como lesiones, descanso, casa/visitante
-        - Los resultados reales pueden variar significativamente
-        - Úsalo como referencia estadística
-        """)
 
+    # ==========================================
+    # LÓGICA DE VISUALIZACIÓN (EL CAMBIO ESTÁ AQUÍ)
+    # ==========================================
+
+    # --- CASO A: VISTA DE ESTADÍSTICAS DE UN PARTIDO ---
+    if 'partido_seleccionado' in st.session_state:
+        # Botón para salir de la vista de partido y volver a la comparativa
+        if st.button("⬅️ VOLVER A COMPARAR EQUIPOS", use_container_width=True):
+            del st.session_state.partido_seleccionado
+            st.rerun()
+            
+        mostrar_stats_partido()
+        
+    # --- CASO B: VISTA DE COMPARATIVA DE EQUIPOS (NORMAL) ---
+    else:
+        # Obtener y procesar datos
+        df_nba_raw = obtener_datos_nba(temporada=temporada_seleccionada)
+        if df_nba_raw.empty:
+            st.error("❌ No se pudieron obtener los datos.")
+            st.stop()
+        
+        df_nba = procesar_datos_nba(df_nba_raw)
+        
+        # Selección de equipos en la Sidebar (Solo aparece si no estamos viendo un partido)
+        st.sidebar.markdown("### 🏀 COMPARAR EQUIPOS")
+        equipos_disponibles = sorted(df_nba['Equipo'].unique().tolist())
+        
+        equipo_a = st.sidebar.selectbox("EQUIPO A", equipos_disponibles, 
+                                       index=equipos_disponibles.index(DEFAULT_TEAM_A) if DEFAULT_TEAM_A in equipos_disponibles else 0)
+        
+        st.sidebar.markdown("<div style='text-align: center; font-size: 1rem; color: #00d9ff; font-weight: 700;'>VS</div>", unsafe_allow_html=True)
+        
+        equipo_b = st.sidebar.selectbox("EQUIPO B", equipos_disponibles, 
+                                       index=equipos_disponibles.index(DEFAULT_TEAM_B) if DEFAULT_TEAM_B in equipos_disponibles else 1)
+
+        # Renderizado de contenido de comparación
+        render_simple_header(equipo_a, equipo_b, temporada_seleccionada)
+        
+        datos_a = df_nba[df_nba['Equipo'] == equipo_a].iloc[0]
+        datos_b = df_nba[df_nba['Equipo'] == equipo_b].iloc[0]
+        
+        net_rating_a = calcular_net_rating(datos_a['Rating Ofensivo'], datos_a['Rating Defensivo'])
+        net_rating_b = calcular_net_rating(datos_b['Rating Ofensivo'], datos_b['Rating Defensivo'])
+        prob_a = predecir_probabilidad(net_rating_a, net_rating_b)
+        prob_b = 1 - prob_a
+        
+        render_bento_grid(datos_a, datos_b, equipo_a, equipo_b, net_rating_a, net_rating_b, prob_a, prob_b)
+        
+        comparacion_df = preparar_comparacion(datos_a, datos_b, equipo_a, equipo_b)
+        render_comparison_tabs(comparacion_df, equipo_a, equipo_b)
+
+        st.markdown("---")
+        with st.expander("ℹ️ Información del Modelo de Predicción"):
+            st.write("Modelo basado en Rating Neto y función logística.")
 
 if __name__ == "__main__":
     main()
