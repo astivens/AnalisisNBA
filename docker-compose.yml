@@ -1,0 +1,48 @@
+version: '3.8'
+
+services:
+  nba-analytics:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: nba-analytics
+    ports:
+      - "8502:8501"
+    volumes:
+      # Montar directorio de datos para persistencia
+      - ./data:/app/data
+      # Opcional: montar código para desarrollo (comentar en producción)
+      # - .:/app
+    environment:
+      - PYTHONUNBUFFERED=1
+      - STREAMLIT_SERVER_PORT=8501
+      - STREAMLIT_SERVER_ADDRESS=0.0.0.0
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import requests; requests.get('http://localhost:8501/_stcore/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # PostgreSQL (opcional, para migración futura)
+  # Descomentar cuando se necesite migrar de SQLite a PostgreSQL
+  # postgres:
+  #   image: postgres:15-alpine
+  #   container_name: nba-postgres
+  #   environment:
+  #     - POSTGRES_DB=nba_analytics
+  #     - POSTGRES_USER=nba_user
+  #     - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-change_me}
+  #   volumes:
+  #     - postgres_data:/var/lib/postgresql/data
+  #   ports:
+  #     - "5432:5432"
+  #   restart: unless-stopped
+  #   profiles:
+  #     - postgres
+
+# Volúmenes para persistencia (solo necesario para PostgreSQL)
+# volumes:
+  # postgres_data:  # Descomentar cuando se use PostgreSQL
+

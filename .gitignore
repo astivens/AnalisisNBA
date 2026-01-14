@@ -1,12 +1,59 @@
+# Python
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
+*.py[cod]
+*$py.class
+*.so
 .Python
-venv/
-*.backup
-.streamlit/config.toml
-.env
-*.log
-.DS_Store
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
 
+# Virtual Environment
+venv/
+env/
+ENV/
+.venv
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Streamlit
+.streamlit/
+
+# Datos y cache
+# data/  # Comentado: Railway necesita crear este directorio
+*.json
+!package.json
+!data/**/*.json  # Permitir archivos JSON en data/ para persistencia
+*.db
+*.sqlite
+
+# Logs
+*.log
+
+# Variables de entorno
+.env
+.env.local
+
+# Sistema operativo
+.DS_Store
+Thumbs.db
+
+# Railway
+.railway/

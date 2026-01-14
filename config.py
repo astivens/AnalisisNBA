@@ -52,7 +52,17 @@ COLUMNAS_SELECCIONADAS = {
     'E_DEF_RATING': 'Rating Defensivo',
     'AST': 'Asistencias',
     'TOV': 'Pérdidas',
-    'FG3_PCT': '3P%'
+    'FG3_PCT': '3P%',
+    # Columnas para 4 Factores
+    'FGM': 'Tiros Convertidos',
+    'FGA': 'Tiros Intentados',
+    'FG3M': 'Triples Convertidos',
+    'FG3A': 'Triples Intentados',
+    'FTM': 'Tiros Libres Convertidos',
+    'FTA': 'Tiros Libres Intentados',
+    'OREB': 'Rebotes Ofensivos',
+    'DREB': 'Rebotes Defensivos',
+    'OPP_OREB': 'Rebotes Ofensivos Oponente'
 }
 
 # Columnas a excluir de la comparación
