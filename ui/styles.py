@@ -202,6 +202,139 @@ p, span, div, li {
 }
 
 /* ═══════════════════════════════════════════════
+   Basketball Loading Animation
+   ═══════════════════════════════════════════════ */
+.basketball-loader {
+    width: 60px;
+    height: 60px;
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.basketball {
+    width: 50px;
+    height: 50px;
+    background: linear-gradient(135deg, #ff6b35 0%, #d4541e 50%, #ff6b35 100%);
+    border-radius: 50%;
+    position: relative;
+    animation: basketball-bounce 1s ease-in-out infinite;
+    box-shadow: 
+        inset -5px -5px 15px rgba(0,0,0,0.3),
+        0 5px 15px rgba(0,0,0,0.3);
+}
+
+.basketball-lines {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+}
+
+.basketball-lines::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 5%;
+    right: 5%;
+    height: 2px;
+    background: rgba(0,0,0,0.5);
+    transform: translateY(-50%);
+}
+
+.basketball-lines::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 5%;
+    bottom: 5%;
+    width: 2px;
+    background: rgba(0,0,0,0.5);
+    transform: translateX(-50%);
+    border-radius: 2px;
+}
+
+@keyframes basketball-bounce {
+    0%, 100% { 
+        transform: translateY(0) rotate(0deg) scale(1);
+    }
+    25% { 
+        transform: translateY(-15px) rotate(90deg) scale(1.05);
+    }
+    50% { 
+        transform: translateY(0) rotate(180deg) scale(1);
+    }
+    75% { 
+        transform: translateY(-15px) rotate(270deg) scale(1.05);
+    }
+    100% { 
+        transform: translateY(0) rotate(360deg) scale(1);
+    }
+}
+
+.loading-message {
+    color: var(--md-on-surface-variant);
+    font-size: 0.95rem;
+    font-weight: 500;
+    animation: pulse-text 2s ease-in-out infinite;
+}
+
+@keyframes pulse-text {
+    0%, 100% { opacity: 0.7; }
+    50% { opacity: 1; }
+}
+
+.loading-bar-container {
+    width: 200px;
+    height: 4px;
+    background: var(--md-surface-container-high);
+    border-radius: 2px;
+    overflow: hidden;
+    margin-top: 0.5rem;
+}
+
+.loading-bar {
+    height: 100%;
+    width: 30%;
+    background: linear-gradient(90deg, var(--md-primary), var(--md-tertiary));
+    border-radius: 2px;
+    animation: progress-slide 1.5s ease-in-out infinite;
+}
+
+@keyframes progress-slide {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(400%); }
+}
+
+/* Mini loading spinner */
+.loading-mini {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 8px;
+    font-size: 0.8rem;
+    color: var(--md-on-surface-variant);
+}
+
+.loading-mini-spinner {
+    width: 16px;
+    height: 16px;
+    border: 2px solid var(--md-surface-container-high);
+    border-top-color: var(--md-primary);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .basketball { animation: none; }
+    .loading-message { animation: none; }
+    .loading-bar { animation: none; }
+    .loading-mini-spinner { animation: none; }
+}
+
+/* ═══════════════════════════════════════════════
    Material Symbols
    ═══════════════════════════════════════════════ */
 .material-symbols-outlined {

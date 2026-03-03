@@ -23,7 +23,11 @@ from utils import (
     generar_lista_temporadas,
     obtener_datos_nba,
 )
-from utils.data_processing import agregar_ratings_elo, preparar_comparacion, procesar_datos_nba
+from utils.data_processing import (
+    agregar_ratings_elo,
+    preparar_comparacion,
+    procesar_datos_nba,
+)
 from utils.data_updater import DataUpdater
 from analysis.four_factors import (
     calcular_cuatro_factores_comparacion,
@@ -41,7 +45,13 @@ from analysis.visualizations import (
     crear_grafico_radar_cuatro_factores,
     crear_grafico_ratings,
 )
-from ui import apply_custom_styles, render_bento_grid, render_comparison_table, render_loading_skeleton
+from ui import (
+    apply_custom_styles,
+    render_bento_grid,
+    render_comparison_table,
+    render_loading_skeleton,
+    render_loading_basketball,
+)
 from ui.styles import mi
 
 
@@ -60,8 +70,59 @@ apply_custom_styles()
 
 
 # ──────────────────────────────────────────────
+# Smart Cache Helpers - Mantiene datos sin recargar página
+# ──────────────────────────────────────────────
+
+
+def load_cached_data(key, loader_func, ttl_seconds=300):
+    """
+    Carga datos con caché en session_state.
+    Solo recarga si los datos no existen o pasaron más de ttl_seconds.
+
+    Args:
+        key: Clave única para identificar los datos en session_state
+        loader_func: Función que carga los datos (sin argumentos)
+        ttl_seconds: Tiempo de vida del caché en segundos (default: 5 min)
+
+    Returns:
+        Los datos cargados o del caché
+    """
+    import time
+
+    cache_key = f"cache_{key}"
+    timestamp_key = f"cache_{key}_timestamp"
+
+    now = time.time()
+    last_load = st.session_state.get(timestamp_key, 0)
+
+    if cache_key not in st.session_state or (now - last_load) > ttl_seconds:
+        st.session_state[cache_key] = loader_func()
+        st.session_state[timestamp_key] = now
+
+    return st.session_state[cache_key]
+
+
+def invalidate_cache(key):
+    """Invalida el caché de un dato específico."""
+    cache_key = f"cache_{key}"
+    timestamp_key = f"cache_{key}_timestamp"
+    if cache_key in st.session_state:
+        del st.session_state[cache_key]
+    if timestamp_key in st.session_state:
+        del st.session_state[timestamp_key]
+
+
+def invalidate_all_caches():
+    """Invalida todos los cachés de la aplicación."""
+    keys_to_remove = [k for k in st.session_state.keys() if k.startswith("cache_")]
+    for k in keys_to_remove:
+        del st.session_state[k]
+
+
+# ──────────────────────────────────────────────
 # Helpers
 # ──────────────────────────────────────────────
+
 
 def _get_elo_rating(datos):
     """Safely extract Elo rating from team data with fallback to 1500."""
@@ -92,10 +153,18 @@ def _build_match_context(datos_a, datos_b, equipo_a, equipo_b, df_nba):
         "rating_elo_b": rating_elo_b,
         "prob_a": prob_a,
         "prob_b": 1 - prob_a,
-        "score_a": calcular_score_mejorado_cuatro_factores_elo(factores_a, rating_elo_a),
-        "score_b": calcular_score_mejorado_cuatro_factores_elo(factores_b, rating_elo_b),
-        "net_rating_a": calcular_net_rating(datos_a["Rating Ofensivo"], datos_a["Rating Defensivo"]),
-        "net_rating_b": calcular_net_rating(datos_b["Rating Ofensivo"], datos_b["Rating Defensivo"]),
+        "score_a": calcular_score_mejorado_cuatro_factores_elo(
+            factores_a, rating_elo_a
+        ),
+        "score_b": calcular_score_mejorado_cuatro_factores_elo(
+            factores_b, rating_elo_b
+        ),
+        "net_rating_a": calcular_net_rating(
+            datos_a["Rating Ofensivo"], datos_a["Rating Defensivo"]
+        ),
+        "net_rating_b": calcular_net_rating(
+            datos_b["Rating Ofensivo"], datos_b["Rating Defensivo"]
+        ),
         "comparacion_df": preparar_comparacion(datos_a, datos_b, equipo_a, equipo_b),
     }
 
@@ -103,6 +172,7 @@ def _build_match_context(datos_a, datos_b, equipo_a, equipo_b, df_nba):
 # ──────────────────────────────────────────────
 # Sidebar
 # ──────────────────────────────────────────────
+
 
 @st.cache_data(ttl=30)
 def _get_estado_actualizacion(temporada):
@@ -174,9 +244,7 @@ def _render_api_status(temporada):
                         _get_estado_actualizacion.clear()
                         st.rerun()
 
-                if st.button(
-                    "Forzar todo", key="force_pop", width="stretch"
-                ):
+                if st.button("Forzar todo", key="force_pop", width="stretch"):
                     with st.spinner("Forzando actualización completa..."):
                         updater = DataUpdater()
                         updater.actualizar_solo_necesario(temporada, forzar=True)
@@ -208,6 +276,29 @@ def render_sidebar():
         idx_default = 0
 
     temporada = st.sidebar.selectbox("Temporada", temporadas, index=idx_default)
+
+    st.sidebar.markdown("---")
+
+    with st.sidebar.expander("⚡ Caché de Datos", expanded=False):
+        cache_ttl = st.slider(
+            "Tiempo de caché (minutos)",
+            min_value=1,
+            max_value=60,
+            value=st.session_state.get("cache_ttl_minutes", 5),
+            help="Los datos se mantendrán en caché durante este tiempo. Mayor duración = más rápido.",
+        )
+        st.session_state.cache_ttl_minutes = cache_ttl
+
+        if st.button("🔄 Recargar datos", use_container_width=True):
+            invalidate_all_caches()
+            st.rerun()
+
+        last_load = st.session_state.get("cache_main_timestamp", None)
+        if last_load:
+            import time
+
+            elapsed = int(time.time() - last_load)
+            st.caption(f"Última carga: hace {elapsed}s")
 
     st.sidebar.markdown("---")
 
@@ -280,20 +371,30 @@ def _sync_historial_predicciones_hoy(temporada):
                 home = juego.get("homeTeam", {}) or {}
                 away = juego.get("awayTeam", {}) or {}
 
-                home_name = f"{home.get('teamCity', '')} {home.get('teamName', '')}".strip()
-                away_name = f"{away.get('teamCity', '')} {away.get('teamName', '')}".strip()
+                home_name = (
+                    f"{home.get('teamCity', '')} {home.get('teamName', '')}".strip()
+                )
+                away_name = (
+                    f"{away.get('teamCity', '')} {away.get('teamName', '')}".strip()
+                )
 
                 if not home_name and home.get("teamTricode"):
-                    home_name = _TRICODE_TO_NAME.get(home.get("teamTricode"), home.get("teamTricode"))
+                    home_name = _TRICODE_TO_NAME.get(
+                        home.get("teamTricode"), home.get("teamTricode")
+                    )
                 if not away_name and away.get("teamTricode"):
-                    away_name = _TRICODE_TO_NAME.get(away.get("teamTricode"), away.get("teamTricode"))
+                    away_name = _TRICODE_TO_NAME.get(
+                        away.get("teamTricode"), away.get("teamTricode")
+                    )
 
                 if home_name not in equipos_set or away_name not in equipos_set:
                     continue
 
                 datos_away = df_nba[df_nba["Equipo"] == away_name].iloc[0]
                 datos_home = df_nba[df_nba["Equipo"] == home_name].iloc[0]
-                ctx = _build_match_context(datos_away, datos_home, away_name, home_name, df_nba)
+                ctx = _build_match_context(
+                    datos_away, datos_home, away_name, home_name, df_nba
+                )
 
                 favorito = away_name if ctx["prob_a"] > 0.5 else home_name
                 prob_favorito = float(max(ctx["prob_a"], ctx["prob_b"]))
@@ -369,8 +470,15 @@ def _render_boxscore_tab(game_id):
             stats = box.get_data_frames()[0]
 
             columnas = [
-                "PLAYER_NAME", "TEAM_ABBREVIATION", "MIN",
-                "PTS", "REB", "AST", "STL", "BLK", "FG_PCT",
+                "PLAYER_NAME",
+                "TEAM_ABBREVIATION",
+                "MIN",
+                "PTS",
+                "REB",
+                "AST",
+                "STL",
+                "BLK",
+                "FG_PCT",
             ]
             stats_f = stats[columnas].dropna(subset=["MIN"])
             equipos = stats_f["TEAM_ABBREVIATION"].unique()
@@ -437,9 +545,13 @@ def _render_game_detail(temporada):
         unsafe_allow_html=True,
     )
 
-    tab_stats, tab_comp, tab_pred = st.tabs([
-        "Estadísticas", "Comparación", "Predicción",
-    ])
+    tab_stats, tab_comp, tab_pred = st.tabs(
+        [
+            "Estadísticas",
+            "Comparación",
+            "Predicción",
+        ]
+    )
 
     with tab_stats:
         _render_boxscore_tab(game_id)
@@ -489,7 +601,9 @@ def _render_game_detail(temporada):
             home_score = home.get("score")
             visitor_score = away.get("score")
             if home_score is not None and visitor_score is not None:
-                ganador_real = equipo_b_name if home_score > visitor_score else equipo_a_name
+                ganador_real = (
+                    equipo_b_name if home_score > visitor_score else equipo_a_name
+                )
                 favorito = equipo_a_name if ctx["prob_a"] > 0.5 else equipo_b_name
                 acerto = ganador_real == favorito
                 marcador = f"{visitor_score} – {home_score} (visitante – local)"
@@ -507,6 +621,7 @@ def _render_game_detail(temporada):
         # Guardar/actualizar historial de predicciones en BD (solo partidos reales)
         try:
             from utils.database import get_db_manager
+
             db = get_db_manager()
 
             favorito = equipo_a_name if ctx["prob_a"] > 0.5 else equipo_b_name
@@ -537,7 +652,9 @@ def _render_game_detail(temporada):
 
             db.upsert_prediccion_partido(payload)
         except Exception as e:
-            st.caption(f"No se pudo guardar el historial de predicción: {type(e).__name__}: {e}")
+            st.caption(
+                f"No se pudo guardar el historial de predicción: {type(e).__name__}: {e}"
+            )
 
         _render_tab_prediction(ctx)
 
@@ -548,8 +665,18 @@ def _render_game_detail(temporada):
 
 _DIAS = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
 _MESES = [
-    "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
-    "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre",
+    "Enero",
+    "Febrero",
+    "Marzo",
+    "Abril",
+    "Mayo",
+    "Junio",
+    "Julio",
+    "Agosto",
+    "Septiembre",
+    "Octubre",
+    "Noviembre",
+    "Diciembre",
 ]
 
 
@@ -560,7 +687,9 @@ def _render_todays_games_page(temporada):
         return
 
     hoy = datetime.now()
-    fecha_fmt = f"{_DIAS[hoy.weekday()]}, {hoy.day} de {_MESES[hoy.month - 1]} {hoy.year}"
+    fecha_fmt = (
+        f"{_DIAS[hoy.weekday()]}, {hoy.day} de {_MESES[hoy.month - 1]} {hoy.year}"
+    )
 
     st.markdown(
         f"## {mi('sports_basketball')} Partidos de Hoy",
@@ -619,8 +748,12 @@ def _render_todays_games_page(temporada):
                         "</div>"
                     )
 
-                home_full = f"{home.get('teamCity', '')} {home.get('teamName', '')}".strip()
-                away_full = f"{away.get('teamCity', '')} {away.get('teamName', '')}".strip()
+                home_full = (
+                    f"{home.get('teamCity', '')} {home.get('teamName', '')}".strip()
+                )
+                away_full = (
+                    f"{away.get('teamCity', '')} {away.get('teamName', '')}".strip()
+                )
 
                 with cols[j]:
                     st.markdown(
@@ -652,13 +785,18 @@ def _render_todays_games_page(temporada):
 # View — Tab: Overview
 # ──────────────────────────────────────────────
 
+
 def _render_tab_overview(ctx):
     """Bento grid summary + comparison table."""
     render_bento_grid(
-        ctx["datos_a"], ctx["datos_b"],
-        ctx["equipo_a"], ctx["equipo_b"],
-        ctx["net_rating_a"], ctx["net_rating_b"],
-        ctx["prob_a"], ctx["prob_b"],
+        ctx["datos_a"],
+        ctx["datos_b"],
+        ctx["equipo_a"],
+        ctx["equipo_b"],
+        ctx["net_rating_a"],
+        ctx["net_rating_b"],
+        ctx["prob_a"],
+        ctx["prob_b"],
     )
     render_comparison_table(ctx["comparacion_df"], ctx["equipo_a"], ctx["equipo_b"])
 
@@ -666,6 +804,7 @@ def _render_tab_overview(ctx):
 # ──────────────────────────────────────────────
 # View — Tab: Analysis
 # ──────────────────────────────────────────────
+
 
 def _render_analysis_efficiency(ctx):
     """Sub-section: Efficiency & Pace charts."""
@@ -713,9 +852,7 @@ def _render_analysis_four_factors(ctx):
     eq_a, eq_b = ctx["equipo_a"], ctx["equipo_b"]
     df_nba = ctx["df_nba"]
 
-    st.markdown(
-        f"### {mi('functions')} Los 4 Factores + Elo", unsafe_allow_html=True
-    )
+    st.markdown(f"### {mi('functions')} Los 4 Factores + Elo", unsafe_allow_html=True)
     st.markdown("""
     Los **4 Factores** son las métricas que más correlacionan con ganar partidos (Oliver, 2004):
     **PETC** (40%) · **TP** (25%) · **PRO** (20%) · **TTL** (15%) — combinados con el **sistema Elo**.
@@ -841,6 +978,7 @@ def _render_tab_analysis(ctx):
 # View — Tab: Prediction
 # ──────────────────────────────────────────────
 
+
 def _render_tab_prediction(ctx):
     """Win probability: verdict first, then head-to-head cards, then methodology."""
     eq_a, eq_b = ctx["equipo_a"], ctx["equipo_b"]
@@ -869,7 +1007,9 @@ def _render_tab_prediction(ctx):
     col_a, col_vs, col_b = st.columns([2, 1, 2])
 
     with col_a:
-        cls_a = "prediction-card favorite" if prob_a_pct > prob_b_pct else "prediction-card"
+        cls_a = (
+            "prediction-card favorite" if prob_a_pct > prob_b_pct else "prediction-card"
+        )
         st.markdown(f"<div class='{cls_a}'>", unsafe_allow_html=True)
         st.metric(eq_a, f"{prob_a_pct}%", f"Score: {score_a:.2f}")
         st.markdown(
@@ -886,7 +1026,9 @@ def _render_tab_prediction(ctx):
         )
 
     with col_b:
-        cls_b = "prediction-card favorite" if prob_b_pct > prob_a_pct else "prediction-card"
+        cls_b = (
+            "prediction-card favorite" if prob_b_pct > prob_a_pct else "prediction-card"
+        )
         st.markdown(f"<div class='{cls_b}'>", unsafe_allow_html=True)
         st.metric(eq_b, f"{prob_b_pct}%", f"Score: {score_b:.2f}")
         st.markdown(
@@ -921,6 +1063,7 @@ def _render_tab_prediction(ctx):
 # ──────────────────────────────────────────────
 # View — Rankings (standalone page)
 # ──────────────────────────────────────────────
+
 
 def _render_rankings_page(temporada):
     """Standalone Elo Rankings page with Top 3 podium."""
@@ -969,7 +1112,7 @@ def _render_rankings_page(temporada):
                     f'<div class="podium-team">{row["Equipo"]}</div>'
                     f'<div class="podium-elo">{row["Rating Elo"]:.0f}</div>'
                     f'<div class="podium-record">'
-                    f'{int(row["Victorias"])}W — {int(row["Derrotas"])}L</div>'
+                    f"{int(row['Victorias'])}W — {int(row['Derrotas'])}L</div>"
                     f"</div>",
                     unsafe_allow_html=True,
                 )
@@ -981,6 +1124,7 @@ def _render_rankings_page(temporada):
 def _render_historial_page(temporada):
     """Historial de predicciones (partidos reales) y % de acierto en el tiempo."""
     from utils.database import get_db_manager
+
     placeholder = st.empty()
     with placeholder.container():
         render_loading_skeleton("Cargando historial de predicciones...")
@@ -995,7 +1139,9 @@ def _render_historial_page(temporada):
     )
 
     if df.empty:
-        st.info("Aún no hay predicciones guardadas. Abre un partido del día para generar registros.")
+        st.info(
+            "Aún no hay predicciones guardadas. Abre un partido del día para generar registros."
+        )
         return
 
     # Normalizar fechas
@@ -1021,7 +1167,7 @@ def _render_historial_page(temporada):
 
     c1, c2, c3 = st.columns(3)
     with c1:
-        st.metric("Acierto", f"{acc*100:.1f}%")
+        st.metric("Acierto", f"{acc * 100:.1f}%")
     with c2:
         st.metric("Predicciones evaluadas", f"{total_eval}")
     with c3:
@@ -1038,13 +1184,19 @@ def _render_historial_page(temporada):
         )
         st.line_chart(daily)
     else:
-        st.caption("Aún no hay suficientes partidos finalizados para graficar la evolución.")
+        st.caption(
+            "Aún no hay suficientes partidos finalizados para graficar la evolución."
+        )
 
     st.markdown("### Detalle (resultado vs predicción)")
     df_show = df_view.copy()
     df_show["Prob."] = (df_show["prob_predicha"].fillna(0) * 100).round(1)
     df_show["Marcador"] = df_show.apply(
-        lambda r: f"{r['VISITOR_SCORE']}–{r['HOME_SCORE']}" if pd.notna(r.get("HOME_SCORE")) and pd.notna(r.get("VISITOR_SCORE")) else "",
+        lambda r: (
+            f"{r['VISITOR_SCORE']}–{r['HOME_SCORE']}"
+            if pd.notna(r.get("HOME_SCORE")) and pd.notna(r.get("VISITOR_SCORE"))
+            else ""
+        ),
         axis=1,
     )
     df_show["Estado"] = df_show["acerto"].map({1: "✅", 0: "❌"}).fillna("—")
@@ -1071,6 +1223,7 @@ def _render_historial_page(temporada):
 # ──────────────────────────────────────────────
 # Main View — Data loading + tab orchestration
 # ──────────────────────────────────────────────
+
 
 def _render_main(temporada):
     """Load data, show team selectors with record, and render tabs."""
@@ -1132,9 +1285,13 @@ def _render_main(temporada):
     datos_b = df_nba[df_nba["Equipo"] == equipo_b].iloc[0]
     ctx = _build_match_context(datos_a, datos_b, equipo_a, equipo_b, df_nba)
 
-    tab_overview, tab_analysis, tab_prediction = st.tabs([
-        "Resumen", "Análisis", "Predicción",
-    ])
+    tab_overview, tab_analysis, tab_prediction = st.tabs(
+        [
+            "Resumen",
+            "Análisis",
+            "Predicción",
+        ]
+    )
 
     with tab_overview:
         _render_tab_overview(ctx)
@@ -1150,16 +1307,19 @@ def _render_main(temporada):
 # Entry Point
 # ──────────────────────────────────────────────
 
+
 def main():
     """Application entry point: sidebar navigation routes to the active view."""
     temporada, vista = render_sidebar()
     _start_auto_sync_worker()
+
     # Sync en background para no bloquear la carga inicial
     def _sync_background():
         try:
             _sync_historial_predicciones_hoy(temporada)
         except Exception:
             pass
+
     t = threading.Thread(target=_sync_background, daemon=True)
     t.start()
 
@@ -1175,6 +1335,7 @@ def main():
     except Exception as e:
         st.error(f"Error al cargar la vista: {type(e).__name__}: {e}")
         import traceback
+
         st.code(traceback.format_exc(), language="text")
 
     try:

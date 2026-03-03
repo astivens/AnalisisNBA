@@ -29,6 +29,62 @@ def render_loading_skeleton(message="Cargando..."):
     )
 
 
+def render_loading_basketball(message="Cargando...", show_progress=True):
+    """
+    Muestra una animación de basketball girando con barra de progreso.
+    Usar dentro de un placeholder que se reemplazará con el contenido real.
+
+    Args:
+        message: Mensaje a mostrar
+        show_progress: Si True, muestra barra de progreso animada
+    """
+    progress_html = ""
+    if show_progress:
+        progress_html = """
+        <div class="loading-bar-container">
+            <div class="loading-bar"></div>
+        </div>
+        """
+
+    st.markdown(
+        f"""
+        <div class="loading-overlay">
+            <div class="basketball-loader">
+                <div class="basketball">
+                    <div class="basketball-lines"></div>
+                </div>
+            </div>
+            <span class="loading-message">{message}</span>
+            {progress_html}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_loading_mini(message=""):
+    """Mini indicador de carga para elementos pequeños."""
+    if message:
+        st.markdown(
+            f"""
+            <div class="loading-mini">
+                <div class="loading-mini-spinner"></div>
+                <span>{message}</span>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown(
+            """
+            <div class="loading-mini">
+                <div class="loading-mini-spinner"></div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+
 def render_comparison_table(comparacion_df, equipo_a, equipo_b):
     """
     Renderiza una tabla de comparación estilo Material Design.
@@ -230,9 +286,7 @@ def render_bento_grid(
     )
 
     st.markdown("---")
-    st.markdown(
-        f"### {mi('trending_up')} Estadísticas Clave", unsafe_allow_html=True
-    )
+    st.markdown(f"### {mi('trending_up')} Estadísticas Clave", unsafe_allow_html=True)
 
     a_tag = equipo_a.split()[-1] if len(equipo_a.split()) > 1 else equipo_a[:6]
     b_tag = equipo_b.split()[-1] if len(equipo_b.split()) > 1 else equipo_b[:6]
@@ -249,16 +303,51 @@ def render_bento_grid(
         return ("positive", "negative") if better_a else ("negative", "positive")
 
     metrics = [
-        ("Net Rating", net_rating_a, net_rating_b, False, False,
-         f"{net_rating_a:+.1f}", f"{net_rating_b:+.1f}"),
-        ("% Victoria", datos_a["Porc. Victoria"], datos_b["Porc. Victoria"], False, False,
-         f"{datos_a['Porc. Victoria']:.1%}", f"{datos_b['Porc. Victoria']:.1%}"),
-        ("Rating OFF", datos_a["Rating Ofensivo"], datos_b["Rating Ofensivo"], False, False,
-         f"{datos_a['Rating Ofensivo']:.1f}", f"{datos_b['Rating Ofensivo']:.1f}"),
-        ("Rating DEF", datos_a["Rating Defensivo"], datos_b["Rating Defensivo"], True, False,
-         f"{datos_a['Rating Defensivo']:.1f}", f"{datos_b['Rating Defensivo']:.1f}"),
-        ("PACE", datos_a["Ritmo de Juego"], datos_b["Ritmo de Juego"], False, True,
-         f"{datos_a['Ritmo de Juego']:.1f}", f"{datos_b['Ritmo de Juego']:.1f}"),
+        (
+            "Net Rating",
+            net_rating_a,
+            net_rating_b,
+            False,
+            False,
+            f"{net_rating_a:+.1f}",
+            f"{net_rating_b:+.1f}",
+        ),
+        (
+            "% Victoria",
+            datos_a["Porc. Victoria"],
+            datos_b["Porc. Victoria"],
+            False,
+            False,
+            f"{datos_a['Porc. Victoria']:.1%}",
+            f"{datos_b['Porc. Victoria']:.1%}",
+        ),
+        (
+            "Rating OFF",
+            datos_a["Rating Ofensivo"],
+            datos_b["Rating Ofensivo"],
+            False,
+            False,
+            f"{datos_a['Rating Ofensivo']:.1f}",
+            f"{datos_b['Rating Ofensivo']:.1f}",
+        ),
+        (
+            "Rating DEF",
+            datos_a["Rating Defensivo"],
+            datos_b["Rating Defensivo"],
+            True,
+            False,
+            f"{datos_a['Rating Defensivo']:.1f}",
+            f"{datos_b['Rating Defensivo']:.1f}",
+        ),
+        (
+            "PACE",
+            datos_a["Ritmo de Juego"],
+            datos_b["Ritmo de Juego"],
+            False,
+            True,
+            f"{datos_a['Ritmo de Juego']:.1f}",
+            f"{datos_b['Ritmo de Juego']:.1f}",
+        ),
     ]
 
     cols = st.columns(5)
