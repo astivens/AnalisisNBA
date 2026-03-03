@@ -277,6 +277,13 @@ def render_sidebar():
 
     temporada = st.sidebar.selectbox("Temporada", temporadas, index=idx_default)
 
+    if "ultima_temporada" not in st.session_state:
+        st.session_state.ultima_temporada = temporada
+    elif st.session_state.ultima_temporada != temporada:
+        st.session_state.ultima_temporada = temporada
+        if "partido_seleccionado" in st.session_state:
+            del st.session_state.partido_seleccionado
+
     st.sidebar.markdown("---")
 
     with st.sidebar.expander("⚡ Caché de Datos", expanded=False):
@@ -532,11 +539,13 @@ def _obtener_partido_hoy_por_id(game_id):
 
 def _render_game_detail(temporada):
     """Full game detail: box score + comparison + prediction in tabs."""
-    if st.button("← Volver a Partidos", width="stretch"):
-        del st.session_state.partido_seleccionado
-        st.rerun()
-
     game_id = st.session_state.partido_seleccionado
+
+    if st.button("← Volver a Partidos", width="stretch", key="btn_volver_partido"):
+        del st.session_state.partido_seleccionado
+        st.session_state._volver_pressed = True
+        return
+
     titulo = st.session_state.nombres_partido
     equipo_a_name, equipo_b_name = _resolve_team_names()
 
@@ -544,6 +553,45 @@ def _render_game_detail(temporada):
         f"## {mi('sports_basketball')} {titulo}",
         unsafe_allow_html=True,
     )
+
+    cache_key = f"partido_data_{game_id}_{temporada}"
+    ctx = st.session_state.get(cache_key)
+
+    if ctx is None:
+        placeholder = st.empty()
+        with placeholder.container():
+            render_loading_basketball("Cargando datos del partido...")
+
+        df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
+        if df_nba_raw.empty:
+            placeholder.empty()
+            st.warning("Datos de temporada no disponibles.")
+            return
+
+        df_nba = procesar_datos_nba(df_nba_raw)
+        df_nba = agregar_ratings_elo(df_nba, temporada=temporada)
+        equipos_df = df_nba["Equipo"].tolist()
+
+        if equipo_a_name not in equipos_df or equipo_b_name not in equipos_df:
+            placeholder.empty()
+            st.warning(
+                f"Equipos no encontrados en datos de temporada: "
+                f"{equipo_a_name}, {equipo_b_name}"
+            )
+            return
+
+        datos_a = df_nba[df_nba["Equipo"] == equipo_a_name].iloc[0]
+        datos_b = df_nba[df_nba["Equipo"] == equipo_b_name].iloc[0]
+        ctx = _build_match_context(
+            datos_a, datos_b, equipo_a_name, equipo_b_name, df_nba
+        )
+
+        st.session_state[cache_key] = ctx
+        placeholder.empty()
+
+    if not equipo_a_name or not equipo_b_name:
+        st.info("No se pudieron identificar los equipos para la comparación.")
+        return
 
     tab_stats, tab_comp, tab_pred = st.tabs(
         [
@@ -555,39 +603,6 @@ def _render_game_detail(temporada):
 
     with tab_stats:
         _render_boxscore_tab(game_id)
-
-    if not equipo_a_name or not equipo_b_name:
-        with tab_comp:
-            st.info("No se pudieron identificar los equipos para la comparación.")
-        with tab_pred:
-            st.info("No se pudieron identificar los equipos para la predicción.")
-        return
-
-    df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
-    if df_nba_raw.empty:
-        with tab_comp:
-            st.warning("Datos de temporada no disponibles.")
-        with tab_pred:
-            st.warning("Datos de temporada no disponibles.")
-        return
-
-    df_nba = procesar_datos_nba(df_nba_raw)
-    df_nba = agregar_ratings_elo(df_nba, temporada=temporada)
-    equipos_df = df_nba["Equipo"].tolist()
-
-    if equipo_a_name not in equipos_df or equipo_b_name not in equipos_df:
-        with tab_comp:
-            st.warning(
-                f"Equipos no encontrados en datos de temporada: "
-                f"{equipo_a_name}, {equipo_b_name}"
-            )
-        with tab_pred:
-            st.warning("Equipos no encontrados en datos de temporada.")
-        return
-
-    datos_a = df_nba[df_nba["Equipo"] == equipo_a_name].iloc[0]
-    datos_b = df_nba[df_nba["Equipo"] == equipo_b_name].iloc[0]
-    ctx = _build_match_context(datos_a, datos_b, equipo_a_name, equipo_b_name, df_nba)
 
     with tab_comp:
         _render_tab_overview(ctx)
