@@ -43,19 +43,20 @@ if DATABASE_URL and DB_TYPE == "postgresql":
     DB_USER = parsed.username
     DB_PASSWORD = parsed.password
     DB_PATH = None  # No usar path para PostgreSQL
-
-# Ruta completa para SQLite
-if not os.path.isabs(DB_PATH):
-    DB_PATH = DATA_DIR / DB_PATH
 else:
-    DB_PATH = Path(DB_PATH)
+    # Ruta completa para SQLite
+    if DB_PATH and not os.path.isabs(DB_PATH):
+        DB_PATH = DATA_DIR / DB_PATH
+    elif DB_PATH:
+        DB_PATH = Path(DB_PATH)
 
-# Asegurar que el directorio padre existe
-try:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(DB_PATH.parent, 0o755)
-except Exception:
-    pass
+    # Asegurar que el directorio padre existe
+    if DB_PATH is not None:
+        try:
+            DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+            os.chmod(DB_PATH.parent, 0o755)
+        except Exception:
+            pass
 
 
 class DatabaseManager:
