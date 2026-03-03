@@ -19,6 +19,53 @@ Aplicación web interactiva para análisis y comparación de estadísticas de eq
 - 📊 **Comparación de equipos**: Comparación detallada entre dos equipos
 - 🐳 **Docker ready**: Configurado para despliegue con Docker y Railway
 
+## 🚀 Despliegue en Railway
+
+### Opción 1: Despliegue directo con Railway CLI
+1. Instala Railway CLI:
+   ```bash
+   npm install -g @railway/cli
+   ```
+
+2. Inicia sesión en Railway:
+   ```bash
+   railway login
+   ```
+
+3. Crea un nuevo proyecto en Railway:
+   ```bash
+   railway init
+   ```
+
+4. Despliega la aplicación:
+   ```bash
+   railway up
+   ```
+
+### Opción 2: Despliegue mediante repositorio GitHub
+1. Conecta tu repositorio de GitHub a Railway
+2. Railway detectará automáticamente el archivo `railway.toml`
+3. La aplicación se construirá y desplegará automáticamente
+
+### Configuración Railway
+La aplicación ya está configurada para Railway:
+- `railway.toml`: Configuración de build y deploy
+- `Procfile`: Comando de inicio para Streamlit
+- `.env`: Variables de entorno necesarias
+- `requirements.txt`: Dependencias Python
+- `runtime.txt`: Versión de Python (3.13.0)
+
+### Variables de Entorno
+Railway detectará automáticamente las variables de entorno desde el archivo `.env`:
+- `PORT`: Puerto asignado por Railway
+- `STREAMLIT_SERVER_PORT`: Puerto de Streamlit
+- `STREAMLIT_SERVER_ADDRESS`: Dirección del servidor
+
+### Verificación del Despliegue
+Una vez desplegado, Railway proporcionará una URL pública donde podrás acceder a tu aplicación de análisis NBA.
+
+## 🐳 Docker
+
 ## 🏗️ Estructura del Proyecto
 
 ```

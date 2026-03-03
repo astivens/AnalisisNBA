@@ -174,6 +174,26 @@ class DatabaseManager:
                 UNIQUE(equipo, temporada)
             )
         ''')
+
+        # Tabla de historial de predicciones por partido (solo partidos reales)
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS predicciones_partidos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                game_id TEXT UNIQUE NOT NULL,
+                temporada TEXT NOT NULL,
+                game_date TEXT,
+                equipo_local TEXT,
+                equipo_visitante TEXT,
+                puntos_local INTEGER,
+                puntos_visitante INTEGER,
+                predicho_ganador TEXT,
+                prob_predicha REAL,
+                ganador_real TEXT,
+                acerto INTEGER,
+                fecha_prediccion TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                fecha_actualizacion TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
         
         # Índices para optimizar consultas
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_partidos_temporada ON partidos(temporada)')
@@ -181,6 +201,8 @@ class DatabaseManager:
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_equipos_temporada ON equipos(temporada)')
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_elo_temporada ON ratings_elo(temporada)')
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_factores_temporada ON factores_cuatro(temporada)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_pred_temporada ON predicciones_partidos(temporada)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_pred_fecha ON predicciones_partidos(game_date)')
         
         conn.commit()
         conn.close()
@@ -425,6 +447,82 @@ class DatabaseManager:
         
         conn.commit()
         conn.close()
+
+    # ========== MÉTODOS PARA HISTORIAL DE PREDICCIONES ==========
+
+    def upsert_prediccion_partido(self, data: Dict):
+        """
+        Inserta o actualiza una predicción asociada a un partido (por GAME_ID).
+
+        data esperado (claves opcionales):
+          - GAME_ID, temporada, GAME_DATE, HOME_TEAM, VISITOR_TEAM, HOME_SCORE, VISITOR_SCORE
+          - predicho_ganador, prob_predicha, ganador_real, acerto
+        """
+        game_id = str(data.get("GAME_ID", "") or "")
+        temporada = str(data.get("temporada", "") or "")
+        if not game_id or not temporada:
+            return
+
+        conn = self._get_connection()
+        cursor = conn.cursor()
+
+        cursor.execute('''
+            INSERT OR REPLACE INTO predicciones_partidos (
+                game_id, temporada, game_date, equipo_local, equipo_visitante,
+                puntos_local, puntos_visitante,
+                predicho_ganador, prob_predicha, ganador_real, acerto,
+                fecha_prediccion, fecha_actualizacion
+            )
+            VALUES (
+                ?, ?, ?, ?, ?,
+                ?, ?,
+                ?, ?, ?, ?,
+                COALESCE((SELECT fecha_prediccion FROM predicciones_partidos WHERE game_id = ?), CURRENT_TIMESTAMP),
+                CURRENT_TIMESTAMP
+            )
+        ''', (
+            game_id,
+            temporada,
+            str(data.get("GAME_DATE", "") or ""),
+            str(data.get("HOME_TEAM", "") or ""),
+            str(data.get("VISITOR_TEAM", "") or ""),
+            data.get("HOME_SCORE"),
+            data.get("VISITOR_SCORE"),
+            str(data.get("predicho_ganador", "") or ""),
+            float(data.get("prob_predicha")) if data.get("prob_predicha") is not None else None,
+            str(data.get("ganador_real", "") or "") if data.get("ganador_real") is not None else None,
+            int(data.get("acerto")) if data.get("acerto") is not None else None,
+            game_id,
+        ))
+
+        conn.commit()
+        conn.close()
+
+    def cargar_predicciones_partidos(self, temporada: str) -> pd.DataFrame:
+        """Carga historial de predicciones por partido para una temporada."""
+        conn = self._get_connection()
+        query = '''
+            SELECT
+                game_id as GAME_ID,
+                temporada,
+                game_date as GAME_DATE,
+                equipo_local as HOME_TEAM,
+                equipo_visitante as VISITOR_TEAM,
+                puntos_local as HOME_SCORE,
+                puntos_visitante as VISITOR_SCORE,
+                predicho_ganador,
+                prob_predicha,
+                ganador_real,
+                acerto,
+                fecha_prediccion,
+                fecha_actualizacion
+            FROM predicciones_partidos
+            WHERE temporada = ?
+            ORDER BY COALESCE(game_date, '') DESC, fecha_prediccion DESC
+        '''
+        df = pd.read_sql_query(query, conn, params=(temporada,))
+        conn.close()
+        return df
     
     def cargar_factores_cuatro(self, temporada: str) -> pd.DataFrame:
         """

@@ -38,6 +38,8 @@ from datetime import datetime, timedelta
 ELO_BASE = 1500  # Rating inicial estándar (usado universalmente en sistemas Elo)
 ELO_K = 32  # Factor K estándar para deportes profesionales (FiveThirtyEight usa K=20-32)
 ELO_HOME_ADVANTAGE = 100  # Basado en análisis: equipo local gana ~60% en NBA (equivalente a ~3.5 pts)
+ELO_CARRY_FACTOR = 0.75  # Regresión a la media entre temporadas (FiveThirtyEight usa ~0.75)
+ELO_HISTORICAL_SEASONS = 5  # Temporadas históricas para calcular Elo base
 
 
 def calcular_probabilidad_elo(rating_a, rating_b, home_advantage=0):
@@ -156,7 +158,7 @@ def actualizar_elo(rating_ganador, rating_perdedor, resultado_real=1.0, k_factor
 
 def calcular_elo_temporada(resultados_df, rating_inicial=ELO_BASE, k_factor=ELO_K, 
                           home_advantage=ELO_HOME_ADVANTAGE, usar_ventaja_especifica=True,
-                          usar_k_ajustado=True):
+                          usar_k_ajustado=True, ratings_iniciales=None):
     """
     Calcula los ratings Elo para todos los equipos basándose en los resultados de la temporada.
     Incluye mejoras: K ajustado por margen y ventaja de casa específica por equipo.
@@ -165,17 +167,17 @@ def calcular_elo_temporada(resultados_df, rating_inicial=ELO_BASE, k_factor=ELO_
         resultados_df (pd.DataFrame): DataFrame con resultados de partidos.
                                       Debe tener columnas: 'HOME_TEAM', 'VISITOR_TEAM', 
                                       'HOME_SCORE', 'VISITOR_SCORE', 'GAME_DATE'
-        rating_inicial (float): Rating inicial para todos los equipos (default: 1500)
+        rating_inicial (float): Rating inicial para equipos nuevos (default: 1500)
         k_factor (float): Factor K base del sistema Elo (default: 32)
         home_advantage (float): Ventaja base por jugar en casa (default: 100)
         usar_ventaja_especifica (bool): Si True, calcula ventaja específica por equipo
         usar_k_ajustado (bool): Si True, ajusta K según margen de victoria
+        ratings_iniciales (dict): Ratings carry-over de la temporada anterior (opcional)
         
     Returns:
         dict: Diccionario con los ratings Elo finales de cada equipo
     """
-    # Inicializar ratings
-    ratings = {}
+    ratings = dict(ratings_iniciales) if ratings_iniciales else {}
     
     # Calcular ventajas de casa específicas por equipo (si está habilitado)
     ventajas_equipo = {}
@@ -404,6 +406,123 @@ def obtener_ratings_elo_actualizados(resultados_df, equipos_disponibles=None, ra
                 ratings_series[equipo] = rating_inicial
     
     return ratings_series
+
+
+def _generar_temporadas_historicas(temporada_actual, num_temporadas):
+    """Genera la lista de temporadas desde N temporadas atrás hasta la actual."""
+    year_start = int(temporada_actual.split("-")[0])
+    temporadas = []
+    for i in range(num_temporadas, 0, -1):
+        y = year_start - i
+        temporadas.append(f"{y}-{str(y + 1)[-2:]}")
+    temporadas.append(temporada_actual)
+    return temporadas
+
+
+def _aplicar_regresion(ratings, carry_factor=ELO_CARRY_FACTOR, base=ELO_BASE):
+    """Aplica regresión a la media entre temporadas: new = base + (old - base) * carry."""
+    return {team: base + (elo - base) * carry_factor for team, elo in ratings.items()}
+
+
+def calcular_elo_historico(temporada_actual, num_temporadas=ELO_HISTORICAL_SEASONS,
+                           db_manager=None):
+    """
+    Calcula ratings Elo con carry-over histórico de múltiples temporadas.
+    Las temporadas pasadas se cachean permanentemente; solo la actual se recalcula.
+
+    Args:
+        temporada_actual: Temporada en formato "YYYY-YY"
+        num_temporadas: Cuántas temporadas históricas usar
+        db_manager: DB manager para cache
+
+    Returns:
+        pd.Series con ratings Elo por equipo
+    """
+    from utils.game_results import (
+        obtener_resultados_temporada_completa,
+        obtener_partidos_hoy_finalizados,
+    )
+
+    def _merge_partidos_hoy(resultados_df):
+        """Incorpora partidos de hoy finalizados para Elo en tiempo real."""
+        hoy = obtener_partidos_hoy_finalizados()
+        if hoy.empty:
+            return resultados_df
+        cols = ["GAME_ID", "GAME_DATE", "HOME_TEAM", "VISITOR_TEAM", "HOME_ABBR", "VISITOR_ABBR", "HOME_SCORE", "VISITOR_SCORE"]
+        hoy = hoy[[c for c in cols if c in hoy.columns]]
+        if resultados_df.empty:
+            return hoy.sort_values("GAME_DATE").reset_index(drop=True)
+        merged = pd.concat([resultados_df, hoy], ignore_index=True)
+        if "GAME_ID" in merged.columns:
+            merged = merged.drop_duplicates(subset=["GAME_ID"], keep="last")
+        return merged.sort_values("GAME_DATE").reset_index(drop=True)
+
+    cache_key = f"elo_historico_base_{temporada_actual}"
+
+    if db_manager:
+        try:
+            cached = db_manager.cargar_ratings_elo(cache_key)
+            if cached:
+                ratings_carry = cached
+                resultados_actual = obtener_resultados_temporada_completa(
+                    temporada_actual, db_manager=db_manager
+                )
+                resultados_actual = _merge_partidos_hoy(resultados_actual)
+                if not resultados_actual.empty:
+                    ratings_final = calcular_elo_temporada(
+                        resultados_actual,
+                        usar_ventaja_especifica=True,
+                        usar_k_ajustado=True,
+                        ratings_iniciales=ratings_carry,
+                    )
+                    return pd.Series(ratings_final)
+                return pd.Series(ratings_carry)
+        except Exception:
+            pass
+
+    temporadas = _generar_temporadas_historicas(temporada_actual, num_temporadas)
+
+    ratings_carry = {}
+
+    for i, temp in enumerate(temporadas):
+        is_current = (temp == temporada_actual)
+
+        resultados = obtener_resultados_temporada_completa(temp, db_manager=db_manager)
+        if is_current and not resultados.empty:
+            resultados = _merge_partidos_hoy(resultados)
+
+        if resultados.empty:
+            if is_current:
+                break
+            continue
+
+        ratings_temp = calcular_elo_temporada(
+            resultados,
+            usar_ventaja_especifica=True,
+            usar_k_ajustado=True,
+            ratings_iniciales=ratings_carry if ratings_carry else None,
+        )
+
+        if is_current:
+            if db_manager and ratings_carry:
+                try:
+                    db_manager.guardar_ratings_elo(ratings_carry, cache_key)
+                except Exception:
+                    pass
+            return pd.Series(ratings_temp)
+
+        ratings_carry = _aplicar_regresion(ratings_temp)
+
+    if db_manager and ratings_carry:
+        try:
+            db_manager.guardar_ratings_elo(ratings_carry, cache_key)
+        except Exception:
+            pass
+
+    if ratings_carry:
+        return pd.Series(ratings_carry)
+
+    return pd.Series()
 
 
 def predecir_probabilidad_elo(rating_a, rating_b, home_advantage=0):

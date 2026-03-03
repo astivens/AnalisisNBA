@@ -1,15 +1,21 @@
 """
-Módulo UI para componentes reutilizables
+Módulo UI para componentes reutilizables - Material Design
 """
 
-from .components import render_comparison_table, render_simple_header, render_metric_card, render_bento_grid
-from .styles import apply_custom_styles
+from .components import (
+    render_comparison_table,
+    render_simple_header,
+    render_metric_card,
+    render_bento_grid,
+)
+from .styles import apply_custom_styles, mi, get_material_icon
 
 __all__ = [
-    'render_comparison_table',
-    'render_simple_header',
-    'render_metric_card',
-    'render_bento_grid',
-    'apply_custom_styles'
+    "render_comparison_table",
+    "render_simple_header",
+    "render_metric_card",
+    "render_bento_grid",
+    "apply_custom_styles",
+    "mi",
+    "get_material_icon",
 ]
-

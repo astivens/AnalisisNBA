@@ -133,7 +133,7 @@ def obtener_datos_nba(temporada='2023-24'):
         # Método 2: Usar nba_api como alternativa
         if NBA_API_AVAILABLE:
             try:
-                st.info("🔄 Intentando método alternativo con nba_api...")
+                st.info("Intentando método alternativo con nba_api...")
                 
                 # Obtener estadísticas base (AST, TOV, FG3_PCT)
                 stats_base = leaguedashteamstats.LeagueDashTeamStats(
@@ -165,14 +165,14 @@ def obtener_datos_nba(temporada='2023-24'):
                     how='inner'
                 )
                 
-                st.success("✅ Datos obtenidos usando nba_api")
+                st.success("Datos obtenidos usando nba_api")
             except Exception as e2:
-                st.error(f"❌ Ambos métodos fallaron. Error en nba_api: {type(e2).__name__}: {e2}")
+                st.error(f"Ambos métodos fallaron. Error en nba_api: {type(e2).__name__}: {e2}")
                 st.error(f"Error inicial en requests: {type(e).__name__}")
                 return pd.DataFrame()
         else:
-            st.error(f"❌ Error al obtener datos. Causa: {type(e).__name__}: {e}")
-            st.info("💡 Tip: Instala nba_api ejecutando: pip install nba-api")
+            st.error(f"Error al obtener datos. Causa: {type(e).__name__}: {e}")
+            st.info("Tip: Instala nba_api ejecutando: pip install nba-api")
             return pd.DataFrame()
 
     # Procesar y formatear los datos (igual para ambos métodos)
@@ -216,10 +216,10 @@ def main():
         año_fin = año_inicio
         año_anterior = año_inicio - 1
         temporada_a_usar = f"{año_anterior}-{str(año_fin)[-2:]}"
-        st.info(f"ℹ️ La temporada {temporada_actual} aún no está disponible. Mostrando datos de {temporada_a_usar}.")
+        st.info(f"La temporada {temporada_actual} aún no está disponible. Mostrando datos de {temporada_a_usar}.")
 
     # Selector de temporada en el sidebar (opcional, para cambiar si se desea)
-    st.sidebar.header("⚙️ Configuración")
+    st.sidebar.header("Configuración")
     
     # Generar lista de temporadas recientes
     año_inicio = int(temporada_a_usar.split('-')[0])
@@ -242,11 +242,11 @@ def main():
         help="Por defecto se usa la temporada más reciente disponible. Puedes cambiar manualmente si lo deseas."
     )
     
-    st.sidebar.caption(f"📊 Datos actualizados de la temporada {temporada_seleccionada}")
-    st.sidebar.caption("🔄 Los datos se actualizan automáticamente desde la API oficial de la NBA")
+    st.sidebar.caption(f"Datos actualizados de la temporada {temporada_seleccionada}")
+    st.sidebar.caption("Los datos se actualizan automáticamente desde la API oficial de la NBA")
     
     # Botón para forzar actualización de datos
-    if st.sidebar.button("🔄 Actualizar Datos Ahora"):
+    if st.sidebar.button("Actualizar Datos Ahora"):
         obtener_datos_nba.clear()  # Limpiar el cache para forzar actualización
         validar_temporada_disponible.clear()  # También limpiar validación de temporada
         st.rerun()

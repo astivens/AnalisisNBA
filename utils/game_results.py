@@ -20,7 +20,7 @@ from config import (
 )
 
 try:
-    from nba_api.stats.endpoints import scoreboardv2, teamgamelog
+    from nba_api.stats.endpoints import scoreboardv2, scoreboardv3, teamgamelog, leaguegamefinder
     from nba_api.stats.static import teams
     NBA_API_AVAILABLE = True
 except ImportError:
@@ -41,7 +41,7 @@ def obtener_resultados_temporada(temporada='2023-24', usar_persistencia=True):
     resultados = []
     
     if not NBA_API_AVAILABLE:
-        st.warning("⚠️ nba_api no está disponible. Instala con: pip install nba-api")
+        st.warning("nba_api no está disponible. Instala con: pip install nba-api")
         return pd.DataFrame()
     
     try:
@@ -247,3 +247,154 @@ def obtener_resultados_simplificado(temporada='2023-24', usar_persistencia=True)
     except Exception as e:
         return pd.DataFrame()
 
+
+def obtener_resultados_temporada_completa(temporada='2023-24', db_manager=None):
+    """
+    Obtiene todos los partidos finalizados de una temporada usando LeagueGameFinder.
+    Mucho más rápido que iterar equipo por equipo. Intenta cargar desde DB primero.
+
+    Args:
+        temporada: Temporada en formato "YYYY-YY"
+        db_manager: Instancia de DB manager para cache (opcional)
+
+    Returns:
+        pd.DataFrame con columnas: GAME_ID, GAME_DATE, HOME_TEAM, VISITOR_TEAM,
+                                    HOME_ABBR, VISITOR_ABBR, HOME_SCORE, VISITOR_SCORE
+    """
+    if db_manager:
+        try:
+            cached = db_manager.cargar_partidos(temporada)
+            if not cached.empty and len(cached) > 100:
+                return cached
+        except Exception:
+            pass
+
+    if not NBA_API_AVAILABLE:
+        return pd.DataFrame()
+
+    try:
+        equipos_nba = teams.get_teams()
+        abbr_to_name = {t["abbreviation"]: t["full_name"] for t in equipos_nba}
+
+        finder = leaguegamefinder.LeagueGameFinder(
+            season_nullable=temporada,
+            season_type_nullable=NBA_DEFAULT_SEASON_TYPE,
+            league_id_nullable=NBA_LEAGUE_ID,
+            timeout=NBA_API_TIMEOUT,
+        )
+        df = finder.get_data_frames()[0]
+
+        if df.empty:
+            return pd.DataFrame()
+
+        df = df[df["GAME_ID"].notna()].copy()
+        df["GAME_DATE"] = pd.to_datetime(df["GAME_DATE"])
+        df = df.sort_values("GAME_DATE")
+
+        games = {}
+        for _, row in df.iterrows():
+            gid = row["GAME_ID"]
+            matchup = row.get("MATCHUP", "")
+            abbr = row.get("TEAM_ABBREVIATION", "")
+            pts = row.get("PTS", 0)
+
+            if gid not in games:
+                games[gid] = {"GAME_ID": gid, "GAME_DATE": row["GAME_DATE"]}
+
+            if "vs." in matchup:
+                games[gid]["HOME_ABBR"] = abbr
+                games[gid]["HOME_SCORE"] = pts
+                games[gid]["HOME_TEAM"] = abbr_to_name.get(abbr, abbr)
+            elif "@" in matchup:
+                games[gid]["VISITOR_ABBR"] = abbr
+                games[gid]["VISITOR_SCORE"] = pts
+                games[gid]["VISITOR_TEAM"] = abbr_to_name.get(abbr, abbr)
+
+        rows = [
+            g for g in games.values()
+            if all(k in g for k in ("HOME_TEAM", "VISITOR_TEAM", "HOME_SCORE", "VISITOR_SCORE"))
+        ]
+
+        if not rows:
+            return pd.DataFrame()
+
+        resultado = pd.DataFrame(rows)
+        resultado["GAME_DATE"] = pd.to_datetime(resultado["GAME_DATE"])
+        resultado = resultado.sort_values("GAME_DATE").reset_index(drop=True)
+
+        if db_manager:
+            try:
+                db_manager.guardar_partidos(resultado, temporada)
+            except Exception:
+                pass
+
+        return resultado
+
+    except Exception:
+        return pd.DataFrame()
+
+
+def obtener_partidos_hoy_finalizados():
+    """
+    Obtiene los partidos de hoy que ya finalizaron (gameStatus == 3) desde ScoreboardV3.
+    Mismo esquema que el resto de resultados: GAME_ID, GAME_DATE, HOME_TEAM, VISITOR_TEAM,
+    HOME_ABBR, VISITOR_ABBR, HOME_SCORE, VISITOR_SCORE.
+
+    Returns:
+        pd.DataFrame con partidos finalizados de hoy, o vacío si no hay o falla.
+    """
+    if not NBA_API_AVAILABLE:
+        return pd.DataFrame()
+
+    try:
+        hoy_str = datetime.now().strftime("%Y-%m-%d")
+        sb = scoreboardv3.ScoreboardV3(game_date=hoy_str)
+        data = sb.get_dict()
+        games = data.get("scoreboard", {}).get("games", [])
+
+        rows = []
+        for juego in games:
+            if juego.get("gameStatus") != 3:
+                continue
+            game_id = juego.get("gameId")
+            home = juego.get("homeTeam", {})
+            away = juego.get("awayTeam", {})
+
+            home_name = f"{home.get('teamCity', '')} {home.get('teamName', '')}".strip()
+            away_name = f"{away.get('teamCity', '')} {away.get('teamName', '')}".strip()
+            if not home_name and home.get("teamTricode"):
+                home_name = next(
+                    (t["full_name"] for t in teams.get_teams() if t["abbreviation"] == home.get("teamTricode")),
+                    home.get("teamTricode", ""),
+                )
+            if not away_name and away.get("teamTricode"):
+                away_name = next(
+                    (t["full_name"] for t in teams.get_teams() if t["abbreviation"] == away.get("teamTricode")),
+                    away.get("teamTricode", ""),
+                )
+
+            home_score = home.get("score")
+            visitor_score = away.get("score")
+            if home_score is None or visitor_score is None:
+                continue
+
+            rows.append({
+                "GAME_ID": game_id,
+                "GAME_DATE": hoy_str,
+                "HOME_TEAM": home_name,
+                "VISITOR_TEAM": away_name,
+                "HOME_ABBR": home.get("teamTricode", ""),
+                "VISITOR_ABBR": away.get("teamTricode", ""),
+                "HOME_SCORE": int(home_score),
+                "VISITOR_SCORE": int(visitor_score),
+            })
+
+        if not rows:
+            return pd.DataFrame()
+
+        df = pd.DataFrame(rows)
+        df["GAME_DATE"] = pd.to_datetime(df["GAME_DATE"])
+        return df
+
+    except Exception:
+        return pd.DataFrame()

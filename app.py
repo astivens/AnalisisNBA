@@ -1,431 +1,897 @@
 """
-Aplicación principal de Streamlit para Análisis de Datos NBA
+NBA Analytics — Aplicación principal de Streamlit
 """
 
 import pandas as pd
 import streamlit as st
-
-from nba_api.stats.endpoints import scoreboardv2
 from datetime import datetime
-from nba_api.stats.endpoints import boxscoretraditionalv2
+import threading
+import time
+
+from nba_api.stats.endpoints import boxscoretraditionalv2, scoreboardv3
+from nba_api.stats.static import teams as nba_teams
 
 from config import (
-    APP_TITLE,
     APP_PAGE_TITLE,
     DEFAULT_TEAM_A,
     DEFAULT_TEAM_B,
-    NUM_TEMPORADAS_RECIENTES
+    NUM_TEMPORADAS_RECIENTES,
 )
 from utils import (
     obtener_temporada_actual,
     validar_temporada_disponible,
     generar_lista_temporadas,
-    obtener_datos_nba
+    obtener_datos_nba,
 )
-from utils.data_processing import procesar_datos_nba, preparar_comparacion
-from analysis.predictions import calcular_net_rating
-from analysis.visualizations import (
-    crear_grafico_ratings,
-    crear_grafico_pace,
-    crear_grafico_ast_to,
-    crear_grafico_3p,
-    crear_grafico_cuatro_factores,
-    crear_grafico_radar_cuatro_factores,
-    crear_grafico_elo,
-    crear_comparacion_elo
-)
-from analysis.elo import predecir_probabilidad_elo, obtener_diferencia_elo
-from utils.data_processing import agregar_ratings_elo
+from utils.data_processing import agregar_ratings_elo, preparar_comparacion, procesar_datos_nba
+from utils.data_updater import DataUpdater
 from analysis.four_factors import (
     calcular_cuatro_factores_comparacion,
     calcular_cuatro_factores_equipo,
+    calcular_score_mejorado_cuatro_factores_elo,
     predecir_probabilidad_cuatro_factores_elo,
-    calcular_score_mejorado_cuatro_factores_elo
 )
-from ui import render_comparison_table, render_simple_header, render_bento_grid, apply_custom_styles
+from analysis.predictions import calcular_net_rating
+from analysis.visualizations import (
+    crear_comparacion_elo,
+    crear_grafico_3p,
+    crear_grafico_ast_to,
+    crear_grafico_cuatro_factores,
+    crear_grafico_pace,
+    crear_grafico_radar_cuatro_factores,
+    crear_grafico_ratings,
+)
+from ui import apply_custom_styles, render_bento_grid, render_comparison_table
+from ui.styles import mi
 
-# Configuración de la página
+
+# ──────────────────────────────────────────────
+# Page Configuration
+# ──────────────────────────────────────────────
+
 st.set_page_config(
     layout="wide",
     page_title=APP_PAGE_TITLE,
     page_icon="🏀",
-    initial_sidebar_state="expanded"
+    initial_sidebar_state="expanded",
 )
 
-# Aplicar estilos personalizados
 apply_custom_styles()
 
-def mostrar_stats_partido():
-    """Muestra el boxscore del partido seleccionado."""
-    if 'partido_seleccionado' not in st.session_state:
-        return # Si no hay partido seleccionado, no hace nada
+
+# ──────────────────────────────────────────────
+# Helpers
+# ──────────────────────────────────────────────
+
+def _get_elo_rating(datos):
+    """Safely extract Elo rating from team data with fallback to 1500."""
+    if "Rating Elo" in datos.index:
+        return datos.get("Rating Elo", 1500)
+    return 1500
+
+
+def _build_match_context(datos_a, datos_b, equipo_a, equipo_b, df_nba):
+    """Compute all derived matchup data once and bundle into a dict."""
+    factores_a = calcular_cuatro_factores_equipo(datos_a, df_nba)
+    factores_b = calcular_cuatro_factores_equipo(datos_b, df_nba)
+    rating_elo_a = _get_elo_rating(datos_a)
+    rating_elo_b = _get_elo_rating(datos_b)
+    prob_a = predecir_probabilidad_cuatro_factores_elo(
+        factores_a, factores_b, rating_elo_a, rating_elo_b
+    )
+
+    return {
+        "datos_a": datos_a,
+        "datos_b": datos_b,
+        "equipo_a": equipo_a,
+        "equipo_b": equipo_b,
+        "df_nba": df_nba,
+        "factores_a": factores_a,
+        "factores_b": factores_b,
+        "rating_elo_a": rating_elo_a,
+        "rating_elo_b": rating_elo_b,
+        "prob_a": prob_a,
+        "prob_b": 1 - prob_a,
+        "score_a": calcular_score_mejorado_cuatro_factores_elo(factores_a, rating_elo_a),
+        "score_b": calcular_score_mejorado_cuatro_factores_elo(factores_b, rating_elo_b),
+        "net_rating_a": calcular_net_rating(datos_a["Rating Ofensivo"], datos_a["Rating Defensivo"]),
+        "net_rating_b": calcular_net_rating(datos_b["Rating Ofensivo"], datos_b["Rating Defensivo"]),
+        "comparacion_df": preparar_comparacion(datos_a, datos_b, equipo_a, equipo_b),
+    }
+
+
+# ──────────────────────────────────────────────
+# Sidebar
+# ──────────────────────────────────────────────
+
+def _render_api_status(temporada):
+    """Minimal API status indicator with popover for details and force-sync."""
+    try:
+        updater = DataUpdater()
+        estado = updater.obtener_estado_actualizacion(temporada)
+
+        keys = ["equipos", "partidos", "ratings_elo", "factores_cuatro"]
+        labels_map = {
+            "equipos": "Equipos",
+            "partidos": "Partidos",
+            "ratings_elo": "Elo",
+            "factores_cuatro": "4 Factores",
+        }
+        needs_update = sum(1 for k in keys if estado[k]["necesita_actualizar"])
+
+        if needs_update == 0:
+            dot_color = "var(--md-green)"
+            status_label = "Sincronizado"
+        elif needs_update <= 2:
+            dot_color = "var(--md-orange)"
+            status_label = f"{needs_update} pendientes"
+        else:
+            dot_color = "var(--md-red)"
+            status_label = f"{needs_update} pendientes"
+
+        detail_lines = []
+        for k in keys:
+            mark = "✓" if not estado[k]["necesita_actualizar"] else "⟳"
+            detail_lines.append(f"{mark} {labels_map[k]}")
+        tooltip = "&#10;".join(detail_lines)
+
+        st.sidebar.markdown("---")
+
+        col_dot, col_pop = st.sidebar.columns([4, 1])
+        with col_dot:
+            st.markdown(
+                f'<div class="api-status" title="{tooltip}">'
+                f'<span class="status-dot" style="background:{dot_color};"></span>'
+                f'<span class="status-text">{status_label}</span>'
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+        with col_pop:
+            with st.popover("⚙"):
+                st.markdown("**Estado de datos**")
+                for k in keys:
+                    icon = "✅" if not estado[k]["necesita_actualizar"] else "🔄"
+                    st.caption(f"{icon} {labels_map[k]}: {estado[k]['razon']}")
+
+                st.markdown("---")
+                if st.button("Sincronizar", key="sync_pop", use_container_width=True):
+                    with st.spinner("Sincronizando..."):
+                        updater.actualizar_solo_necesario(temporada, forzar=False)
+                        obtener_datos_nba.clear()
+                        validar_temporada_disponible.clear()
+                        st.rerun()
+
+                if st.button(
+                    "Forzar todo", key="force_pop", use_container_width=True
+                ):
+                    with st.spinner("Forzando actualización completa..."):
+                        updater.actualizar_solo_necesario(temporada, forzar=True)
+                        obtener_datos_nba.clear()
+                        validar_temporada_disponible.clear()
+                        st.rerun()
+    except Exception:
+        pass
+
+
+def render_sidebar():
+    """Render the sidebar: logo, season, navigation. Returns (season, view)."""
+    try:
+        st.sidebar.image("assets/LOGOSIDE.png", use_container_width=True)
+    except Exception:
+        pass
+
+    temporada_actual = obtener_temporada_actual()
+    temporada_inicial = temporada_actual
+    if not validar_temporada_disponible(temporada_actual):
+        año_inicio = int(temporada_actual.split("-")[0])
+        temporada_inicial = f"{año_inicio - 1}-{str(año_inicio)[-2:]}"
+
+    temporadas = generar_lista_temporadas(temporada_inicial, NUM_TEMPORADAS_RECIENTES)
+    try:
+        idx_default = temporadas.index(temporada_inicial)
+    except ValueError:
+        idx_default = 0
+
+    temporada = st.sidebar.selectbox("Temporada", temporadas, index=idx_default)
+
+    st.sidebar.markdown("---")
+
+    vista = st.sidebar.radio(
+        "Navegación",
+        options=["comparacion", "partidos", "rankings", "historial"],
+        format_func=lambda x: {
+            "comparacion": "Comparación de Equipos",
+            "partidos": "Partidos del Día",
+            "rankings": "Rankings Elo",
+            "historial": "Historial de Predicciones",
+        }[x],
+        label_visibility="collapsed",
+    )
+
+    return temporada, vista
+
+
+# ──────────────────────────────────────────────
+# View — Game Detail (box score + comparison + prediction)
+# ──────────────────────────────────────────────
+
+_TRICODE_TO_NAME = {t["abbreviation"]: t["full_name"] for t in nba_teams.get_teams()}
+
+_AUTO_SYNC_INTERVAL_SEC = 20
+_AUTO_SYNC_LOCK = threading.Lock()
+
+
+def _listar_partidos_hoy():
+    """Retorna lista de juegos del scoreboard de hoy (puede ser vacía)."""
+    hoy_str = datetime.now().strftime("%Y-%m-%d")
+    sb = scoreboardv3.ScoreboardV3(game_date=hoy_str)
+    return sb.get_dict().get("scoreboard", {}).get("games", [])
+
+
+def _sync_historial_predicciones_hoy(temporada):
+    """
+    Sincroniza historial automáticamente:
+    - guarda predicción para cada partido del día (GAME_ID) aunque no abras el detalle
+    - cuando termina (Final), guarda resultado real y acierto
+    """
+    from utils.database import get_db_manager
+
+    with _AUTO_SYNC_LOCK:
+        try:
+            juegos = _listar_partidos_hoy()
+        except Exception:
+            return
+
+        if not juegos:
+            return
+
+        df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
+        if df_nba_raw.empty:
+            return
+
+        df_nba = procesar_datos_nba(df_nba_raw)
+        df_nba = agregar_ratings_elo(df_nba, temporada=temporada)
+        equipos_set = set(df_nba["Equipo"].tolist())
+
+        db = get_db_manager()
+        hoy_str = datetime.now().strftime("%Y-%m-%d")
+
+        for juego in juegos:
+            try:
+                game_id = str(juego.get("gameId", "") or "")
+                if not game_id:
+                    continue
+
+                home = juego.get("homeTeam", {}) or {}
+                away = juego.get("awayTeam", {}) or {}
+
+                home_name = f"{home.get('teamCity', '')} {home.get('teamName', '')}".strip()
+                away_name = f"{away.get('teamCity', '')} {away.get('teamName', '')}".strip()
+
+                if not home_name and home.get("teamTricode"):
+                    home_name = _TRICODE_TO_NAME.get(home.get("teamTricode"), home.get("teamTricode"))
+                if not away_name and away.get("teamTricode"):
+                    away_name = _TRICODE_TO_NAME.get(away.get("teamTricode"), away.get("teamTricode"))
+
+                if home_name not in equipos_set or away_name not in equipos_set:
+                    continue
+
+                datos_away = df_nba[df_nba["Equipo"] == away_name].iloc[0]
+                datos_home = df_nba[df_nba["Equipo"] == home_name].iloc[0]
+                ctx = _build_match_context(datos_away, datos_home, away_name, home_name, df_nba)
+
+                favorito = away_name if ctx["prob_a"] > 0.5 else home_name
+                prob_favorito = float(max(ctx["prob_a"], ctx["prob_b"]))
+
+                payload = {
+                    "GAME_ID": game_id,
+                    "temporada": temporada,
+                    "GAME_DATE": hoy_str,
+                    "HOME_TEAM": home_name,
+                    "VISITOR_TEAM": away_name,
+                    "predicho_ganador": favorito,
+                    "prob_predicha": prob_favorito,
+                }
+
+                if juego.get("gameStatus") == 3:
+                    hs = home.get("score")
+                    vs = away.get("score")
+                    if hs is not None and vs is not None:
+                        payload["HOME_SCORE"] = int(hs)
+                        payload["VISITOR_SCORE"] = int(vs)
+                        ganador_real = home_name if int(hs) > int(vs) else away_name
+                        payload["ganador_real"] = ganador_real
+                        payload["acerto"] = 1 if ganador_real == favorito else 0
+
+                db.upsert_prediccion_partido(payload)
+            except Exception:
+                continue
+
+
+@st.cache_resource
+def _start_auto_sync_worker():
+    """
+    Worker en background (una vez por proceso) que sincroniza el historial cada N segundos.
+    Nota: Streamlit ejecuta el script por sesión; este worker mantiene el historial actualizado
+    mientras el proceso está vivo.
+    """
+    stop_flag = {"stop": False}
+
+    def _loop():
+        while not stop_flag["stop"]:
+            try:
+                temporada_actual = obtener_temporada_actual()
+                _sync_historial_predicciones_hoy(temporada_actual)
+            except Exception:
+                pass
+            time.sleep(_AUTO_SYNC_INTERVAL_SEC)
+
+    t = threading.Thread(target=_loop, daemon=True)
+    t.start()
+    return stop_flag
+
+
+def _resolve_team_names():
+    """Resolve full team names for the selected game from session state."""
+    equipos = st.session_state.get("equipos_partido")
+    if equipos and equipos[0] and equipos[1]:
+        return equipos
+    label = st.session_state.get("nombres_partido", "")
+    parts = label.split(" vs ")
+    if len(parts) == 2:
+        return (
+            _TRICODE_TO_NAME.get(parts[0].strip(), parts[0].strip()),
+            _TRICODE_TO_NAME.get(parts[1].strip(), parts[1].strip()),
+        )
+    return None, None
+
+
+def _render_boxscore_tab(game_id):
+    """Box score content for the Estadísticas tab."""
+    with st.spinner("Cargando estadísticas en vivo..."):
+        try:
+            box = boxscoretraditionalv2.BoxScoreTraditionalV2(game_id=game_id)
+            stats = box.get_data_frames()[0]
+
+            columnas = [
+                "PLAYER_NAME", "TEAM_ABBREVIATION", "MIN",
+                "PTS", "REB", "AST", "STL", "BLK", "FG_PCT",
+            ]
+            stats_f = stats[columnas].dropna(subset=["MIN"])
+            equipos = stats_f["TEAM_ABBREVIATION"].unique()
+
+            col_config = {
+                "PLAYER_NAME": st.column_config.TextColumn("Jugador"),
+                "TEAM_ABBREVIATION": None,
+                "MIN": st.column_config.TextColumn("MIN"),
+                "PTS": st.column_config.NumberColumn("PTS", format="%d"),
+                "REB": st.column_config.NumberColumn("REB", format="%d"),
+                "AST": st.column_config.NumberColumn("AST", format="%d"),
+                "STL": st.column_config.NumberColumn("STL", format="%d"),
+                "BLK": st.column_config.NumberColumn("BLK", format="%d"),
+                "FG_PCT": st.column_config.NumberColumn("FG%", format="%.1f%%"),
+            }
+
+            t1, t2 = st.tabs([equipos[0], equipos[1]])
+            with t1:
+                df_t1 = stats_f[stats_f["TEAM_ABBREVIATION"] == equipos[0]]
+                st.dataframe(
+                    df_t1.sort_values("PTS", ascending=False),
+                    column_config=col_config,
+                    use_container_width=True,
+                    hide_index=True,
+                )
+            with t2:
+                df_t2 = stats_f[stats_f["TEAM_ABBREVIATION"] == equipos[1]]
+                st.dataframe(
+                    df_t2.sort_values("PTS", ascending=False),
+                    column_config=col_config,
+                    use_container_width=True,
+                    hide_index=True,
+                )
+        except Exception:
+            st.error("Estadísticas no disponibles aún para este partido.")
+
+
+def _obtener_partido_hoy_por_id(game_id):
+    """Devuelve el diccionario del partido de hoy para game_id, o None si no está o no es final."""
+    try:
+        hoy_str = datetime.now().strftime("%Y-%m-%d")
+        sb = scoreboardv3.ScoreboardV3(game_date=hoy_str)
+        juegos = sb.get_dict().get("scoreboard", {}).get("games", [])
+        for j in juegos:
+            if str(j.get("gameId")) == str(game_id):
+                return j
+    except Exception:
+        pass
+    return None
+
+
+def _render_game_detail(temporada):
+    """Full game detail: box score + comparison + prediction in tabs."""
+    if st.button("← Volver a Partidos", use_container_width=True):
+        del st.session_state.partido_seleccionado
+        st.rerun()
 
     game_id = st.session_state.partido_seleccionado
     titulo = st.session_state.nombres_partido
+    equipo_a_name, equipo_b_name = _resolve_team_names()
 
-    st.markdown(f"##  Estadísticas: {titulo}")
-    
-    with st.spinner("Cargando estadísticas en vivo..."):
+    st.markdown(
+        f"## {mi('sports_basketball')} {titulo}",
+        unsafe_allow_html=True,
+    )
+
+    tab_stats, tab_comp, tab_pred = st.tabs([
+        "Estadísticas", "Comparación", "Predicción",
+    ])
+
+    with tab_stats:
+        _render_boxscore_tab(game_id)
+
+    if not equipo_a_name or not equipo_b_name:
+        with tab_comp:
+            st.info("No se pudieron identificar los equipos para la comparación.")
+        with tab_pred:
+            st.info("No se pudieron identificar los equipos para la predicción.")
+        return
+
+    df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
+    if df_nba_raw.empty:
+        with tab_comp:
+            st.warning("Datos de temporada no disponibles.")
+        with tab_pred:
+            st.warning("Datos de temporada no disponibles.")
+        return
+
+    df_nba = procesar_datos_nba(df_nba_raw)
+    df_nba = agregar_ratings_elo(df_nba, temporada=temporada)
+    equipos_df = df_nba["Equipo"].tolist()
+
+    if equipo_a_name not in equipos_df or equipo_b_name not in equipos_df:
+        with tab_comp:
+            st.warning(
+                f"Equipos no encontrados en datos de temporada: "
+                f"{equipo_a_name}, {equipo_b_name}"
+            )
+        with tab_pred:
+            st.warning("Equipos no encontrados en datos de temporada.")
+        return
+
+    datos_a = df_nba[df_nba["Equipo"] == equipo_a_name].iloc[0]
+    datos_b = df_nba[df_nba["Equipo"] == equipo_b_name].iloc[0]
+    ctx = _build_match_context(datos_a, datos_b, equipo_a_name, equipo_b_name, df_nba)
+
+    with tab_comp:
+        _render_tab_overview(ctx)
+        _render_tab_analysis(ctx)
+
+    with tab_pred:
+        juego = _obtener_partido_hoy_por_id(game_id)
+        if juego is not None and juego.get("gameStatus") == 3:
+            home = juego.get("homeTeam", {})
+            away = juego.get("awayTeam", {})
+            home_score = home.get("score")
+            visitor_score = away.get("score")
+            if home_score is not None and visitor_score is not None:
+                ganador_real = equipo_b_name if home_score > visitor_score else equipo_a_name
+                favorito = equipo_a_name if ctx["prob_a"] > 0.5 else equipo_b_name
+                acerto = ganador_real == favorito
+                marcador = f"{visitor_score} – {home_score} (visitante – local)"
+                if acerto:
+                    st.success(
+                        f"**Predicción acertada.** Se predijo victoria de {favorito}. "
+                        f"Resultado: {marcador}."
+                    )
+                else:
+                    st.warning(
+                        f"**Predicción fallida.** Se predijo victoria de {favorito}, "
+                        f"ganó {ganador_real}. Resultado: {marcador}."
+                    )
+
+        # Guardar/actualizar historial de predicciones en BD (solo partidos reales)
         try:
-            # Obtenemos el BoxScore (estadísticas detalladas)
-            box = boxscoretraditionalv2.BoxScoreTraditionalV2(game_id=game_id)
-            stats = box.get_data_frames()[0] # [0] son los jugadores
+            from utils.database import get_db_manager
+            db = get_db_manager()
 
-            # Limpiamos un poco los datos para que se vean bien
-            columnas_ver = ['PLAYER_NAME', 'TEAM_ABBREVIATION', 'MIN', 'PTS', 'REB', 'AST', 'STL', 'BLK', 'FG_PCT']
-            stats_filtradas = stats[columnas_ver].dropna(subset=['MIN'])
+            favorito = equipo_a_name if ctx["prob_a"] > 0.5 else equipo_b_name
+            prob_favorito = float(max(ctx["prob_a"], ctx["prob_b"]))
 
-            # Mostramos en pestañas por equipo
-            equipo_vis = stats_filtradas['TEAM_ABBREVIATION'].unique()[0]
-            equipo_loc = stats_filtradas['TEAM_ABBREVIATION'].unique()[1]
+            payload = {
+                "GAME_ID": str(game_id),
+                "temporada": temporada,
+                "GAME_DATE": datetime.now().strftime("%Y-%m-%d"),
+                "HOME_TEAM": equipo_b_name,
+                "VISITOR_TEAM": equipo_a_name,
+                "predicho_ganador": favorito,
+                "prob_predicha": prob_favorito,
+            }
 
-            t1, t2 = st.tabs([f" {equipo_vis}", f" {equipo_loc}"])
-            
-            with t1:
-                st.dataframe(stats_filtradas[stats_filtradas['TEAM_ABBREVIATION'] == equipo_vis], use_container_width=True)
-            with t2:
-                st.dataframe(stats_filtradas[stats_filtradas['TEAM_ABBREVIATION'] == equipo_loc], use_container_width=True)
+            juego_final = _obtener_partido_hoy_por_id(game_id)
+            if juego_final is not None and juego_final.get("gameStatus") == 3:
+                home = juego_final.get("homeTeam", {})
+                away = juego_final.get("awayTeam", {})
+                hs = home.get("score")
+                vs = away.get("score")
+                if hs is not None and vs is not None:
+                    payload["HOME_SCORE"] = int(hs)
+                    payload["VISITOR_SCORE"] = int(vs)
+                    ganador_real = equipo_b_name if int(hs) > int(vs) else equipo_a_name
+                    payload["ganador_real"] = ganador_real
+                    payload["acerto"] = 1 if ganador_real == favorito else 0
 
-            if st.button("Cerrar estadísticas"):
-                del st.session_state.partido_seleccionado
-                st.rerun()
-
+            db.upsert_prediccion_partido(payload)
         except Exception as e:
-            st.error("Estadísticas no disponibles aún para este partido.")
+            st.caption(f"No se pudo guardar el historial de predicción: {type(e).__name__}: {e}")
 
-def render_partidos_hoy_sidebar():
-    st.sidebar.markdown("---")
-    st.sidebar.markdown("### 📅 PARTIDOS DE HOY")
-    
+        _render_tab_prediction(ctx)
+
+
+# ──────────────────────────────────────────────
+# View — Today's Games (main area)
+# ──────────────────────────────────────────────
+
+_DIAS = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
+_MESES = [
+    "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+    "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre",
+]
+
+
+def _render_todays_games_page(temporada):
+    """Render today's NBA games as enriched cards in the main area."""
+    _start_auto_sync_worker()
+    _sync_historial_predicciones_hoy(temporada)
+    if "partido_seleccionado" in st.session_state:
+        _render_game_detail(temporada)
+        return
+
+    hoy = datetime.now()
+    fecha_fmt = f"{_DIAS[hoy.weekday()]}, {hoy.day} de {_MESES[hoy.month - 1]} {hoy.year}"
+
+    st.markdown(
+        f"## {mi('sports_basketball')} Partidos de Hoy",
+        unsafe_allow_html=True,
+    )
+    st.caption(fecha_fmt)
+
     try:
-        hoy = datetime.now().strftime('%Y-%m-%d')
-        sb = scoreboardv2.ScoreboardV2(game_date=hoy)
-        juegos = sb.get_dict()['resultSets'][0]['rowSet']
-        
+        hoy_str = hoy.strftime("%Y-%m-%d")
+        sb = scoreboardv3.ScoreboardV3(game_date=hoy_str)
+        juegos = sb.get_dict().get("scoreboard", {}).get("games", [])
+
         if not juegos:
-            st.sidebar.info("No hay partidos hoy.")
+            st.info("No hay partidos programados para hoy.")
             return
 
-        for juego in juegos:
-            game_id = juego[2]
-            game_code = juego[5]
-            teams = game_code.split('/')[-1]
-            vis, loc = teams[:3], teams[3:]
-            estado = juego[4]
+        num_cols = min(3, len(juegos))
+        for row_start in range(0, len(juegos), num_cols):
+            cols = st.columns(num_cols)
+            batch = juegos[row_start : row_start + num_cols]
+            for j, juego in enumerate(batch):
+                game_id = juego.get("gameId")
+                home = juego.get("homeTeam", {})
+                away = juego.get("awayTeam", {})
+                vis = away.get("teamTricode", "???")
+                loc = home.get("teamTricode", "???")
+                vis_score = away.get("score", 0)
+                loc_score = home.get("score", 0)
+                game_status = juego.get("gameStatus", 1)
+                status_text = juego.get("gameStatusText", "")
 
-            # Al hacer clic, guardamos el ID y cambiamos el modo de vista
-            if st.sidebar.button(f"{vis} @ {loc}", key=f"btn_{game_id}", use_container_width=True, help=estado):
-                st.session_state.partido_seleccionado = game_id
-                st.session_state.nombres_partido = f"{vis} vs {loc}"
-                st.rerun() # Forzamos recarga para cambiar la vista inmediatamente
-                
+                if game_status == 2:
+                    badge_cls = "game-badge--live"
+                    score_html = (
+                        f'<div class="game-score">'
+                        f'{vis_score}<span class="score-sep">:</span>{loc_score}'
+                        f"</div>"
+                    )
+                elif game_status == 3:
+                    badge_cls = "game-badge--final"
+                    score_html = (
+                        f'<div class="game-score">'
+                        f'{vis_score}<span class="score-sep">:</span>{loc_score}'
+                        f"</div>"
+                    )
+                else:
+                    badge_cls = "game-badge--pre"
+                    score_html = (
+                        '<div class="game-score">'
+                        '—<span class="score-sep">:</span>—'
+                        "</div>"
+                    )
+
+                home_full = f"{home.get('teamCity', '')} {home.get('teamName', '')}".strip()
+                away_full = f"{away.get('teamCity', '')} {away.get('teamName', '')}".strip()
+
+                with cols[j]:
+                    st.markdown(
+                        f'<div class="game-card">'
+                        f'<span class="game-badge {badge_cls}">{status_text}</span>'
+                        f'<div class="game-teams" style="margin-top:0.6rem;">'
+                        f'{vis}<span class="game-at">@</span>{loc}'
+                        f"</div>"
+                        f"{score_html}"
+                        f"</div>",
+                        unsafe_allow_html=True,
+                    )
+                    if st.button(
+                        "Ver partido",
+                        key=f"btn_{game_id}",
+                        use_container_width=True,
+                    ):
+                        st.session_state.partido_seleccionado = game_id
+                        st.session_state.nombres_partido = f"{vis} vs {loc}"
+                        st.session_state.equipos_partido = (away_full, home_full)
+                        st.rerun()
+
     except Exception as e:
-        st.sidebar.error("Error al cargar partidos.")
+        st.error(f"Error al cargar partidos: {e}")
 
 
+# ──────────────────────────────────────────────
+# View — Tab: Overview
+# ──────────────────────────────────────────────
 
-
-def render_comparison_tabs(comparacion_df, equipo_a, equipo_b, datos_a, datos_b, df_nba):
-    """
-    Renderiza las pestañas de comparación con diseño mejorado.
-    
-    Args:
-        comparacion_df (pd.DataFrame): DataFrame con datos de comparación
-        equipo_a (str): Nombre del equipo A
-        equipo_b (str): Nombre del equipo B
-        datos_a (pd.Series): Datos del equipo A
-        datos_b (pd.Series): Datos del equipo B
-        df_nba (pd.DataFrame): DataFrame completo con todos los equipos
-    """
-    tab1, tab2, tab3, tab4 = st.tabs([
-        "COMPARATIVA",
-        "EFICIENCIA",
-        " CREACIÓN",
-        "4 FACTORES + ELO"
-    ])
-    
-    # Pestaña 1: Tabla Completa
-    with tab1:
-        st.markdown(f"### Comparación Detallada")
-        render_comparison_table(comparacion_df, equipo_a, equipo_b)
-    
-    # Pestaña 2: Patrones de Juego
-    with tab2:
-        st.markdown("### Eficiencia y Ritmo")
-        
-        col1, col2 = st.columns(2)
-        
-        with col1:
-            fig_ratings = crear_grafico_ratings(comparacion_df, equipo_a, equipo_b)
-            st.plotly_chart(fig_ratings, use_container_width=True)
-        
-        with col2:
-            fig_pace = crear_grafico_pace(comparacion_df, equipo_a, equipo_b)
-            st.plotly_chart(fig_pace, use_container_width=True)
-        
-        with st.expander("ℹ️ Explicación de Métricas"):
-            st.markdown("""
-            - **Rating Ofensivo**: Puntos anotados por 100 posesiones (mayor es mejor)
-            - **Rating Defensivo**: Puntos permitidos por 100 posesiones (menor es mejor)
-            - **Pace**: Ritmo de juego medido en posesiones por 48 minutos
-            """)
-    
-    # Pestaña 3: Creación de Juego
-    with tab3:
-        st.markdown("### Creación de Juego")
-        
-        col1, col2 = st.columns(2)
-        
-        with col1:
-            fig_ast_to = crear_grafico_ast_to(comparacion_df, equipo_a, equipo_b)
-            st.plotly_chart(fig_ast_to, use_container_width=True)
-        
-        with col2:
-            fig_p3 = crear_grafico_3p(comparacion_df, equipo_a, equipo_b)
-            st.plotly_chart(fig_p3, use_container_width=True)
-        
-        with st.expander("ℹExplicación de Métricas"):
-            st.markdown("""
-            - **AST/TO**: Relación entre asistencias y pérdidas. Valores más altos indican mejor manejo del balón
-            - **3P%**: Porcentaje de efectividad en tiros de 3 puntos. Crítico en el baloncesto moderno
-            """)
-    
-    # Pestaña 4: Los 4 Factores (Mejorados con Elo)
-    with tab4:
-        st.markdown("### Los 4 Factores (Four Factors) + Elo")
-        st.markdown("""
-        Los **4 Factores** son las métricas que más se correlacionan con ganar partidos según Oliver (2004).
-        Este análisis combina los 4 Factores con el **sistema Elo** para mejorar las predicciones:
-        - **PETC** (40%): Porcentaje Efectivo de Tiro de Campo - Efectividad en tiros
-        - **TP** (25%): Tasa de Pérdidas - Control del balón (menor es mejor)
-        - **PRO** (20%): Porcentaje de Rebote Ofensivo - Segundas oportunidades
-        - **TTL** (15%): Tasa de Tiros Libres - Frecuencia de tiros libres
-        - **Elo**: Fuerza histórica basada en resultados de partidos
-        """)
-        
-        # Calcular los 4 factores
-        factores_df = calcular_cuatro_factores_comparacion(datos_a, datos_b, equipo_a, equipo_b, df_nba)
-        factores_a = calcular_cuatro_factores_equipo(datos_a, df_nba)
-        factores_b = calcular_cuatro_factores_equipo(datos_b, df_nba)
-        
-        # Obtener ratings Elo
-        rating_elo_a = datos_a.get('Rating Elo', 1500) if 'Rating Elo' in datos_a.index else 1500
-        rating_elo_b = datos_b.get('Rating Elo', 1500) if 'Rating Elo' in datos_b.index else 1500
-        
-        # Calcular predicción mejorada con Elo
-        prob_mejorada_a = predecir_probabilidad_cuatro_factores_elo(
-            factores_a, factores_b, rating_elo_a, rating_elo_b
-        )
-        prob_mejorada_b = 1 - prob_mejorada_a
-        
-        # Calcular scores mejorados
-        score_mejorado_a = calcular_score_mejorado_cuatro_factores_elo(factores_a, rating_elo_a)
-        score_mejorado_b = calcular_score_mejorado_cuatro_factores_elo(factores_b, rating_elo_b)
-        
-        col1, col2 = st.columns(2)
-        
-        with col1:
-            fig_factores = crear_grafico_cuatro_factores(factores_df, equipo_a, equipo_b)
-            st.plotly_chart(fig_factores, use_container_width=True)
-        
-        with col2:
-            fig_radar = crear_grafico_radar_cuatro_factores(factores_df, equipo_a, equipo_b)
-            st.plotly_chart(fig_radar, use_container_width=True)
-        
-        # Comparación visual de Elo
-        if 'Rating Elo' in df_nba.columns:
-            st.markdown("### ⚔️ Comparación de Ratings Elo")
-            fig_elo_comp = crear_comparacion_elo(rating_elo_a, rating_elo_b, equipo_a, equipo_b)
-            st.plotly_chart(fig_elo_comp, use_container_width=True)
-            
-            # Mostrar información de scores mejorados
-            st.markdown("### 📊 Scores Mejorados (4 Factores + Elo)")
-            col_score1, col_score2 = st.columns(2)
-            with col_score1:
-                st.metric(
-                    label=f"{equipo_a} - Score Mejorado",
-                    value=f"{score_mejorado_a:.2f}",
-                    delta=f"Elo: {rating_elo_a:.0f}"
-                )
-            with col_score2:
-                st.metric(
-                    label=f"{equipo_b} - Score Mejorado",
-                    value=f"{score_mejorado_b:.2f}",
-                    delta=f"Elo: {rating_elo_b:.0f}"
-                )
-        
-        # Tabla de valores
-        st.markdown("### Valores Detallados")
-        st.dataframe(
-            factores_df.style.format({
-                equipo_a: '{:.3f}',
-                equipo_b: '{:.3f}'
-            }),
-            use_container_width=True
-        )
-        
-        with st.expander("ℹ️ Más sobre los 4 Factores + Elo"):
-            st.markdown("""
-            **Referencia**: [DSBasketball - 4 Factores](https://dsbasketball.es/index.php/glosario/5-4-factores-four-factor)
-            
-            **Los 4 Factores** identifican las fortalezas y debilidades estratégicas de un equipo:
-            
-            1. **PETC (Porcentaje Efectivo de Tiro de Campo)**: 
-               - Fórmula: `100 × (TCC + 0.5 × TCC3) / TCI`
-               - Mide la efectividad en tiros, dando más peso a los triples
-            
-            2. **TP (Tasa de Pérdidas)**:
-               - Fórmula: `PER / (TCI + 0.44 × TLI + PER)`
-               - Mide el control del balón (menor es mejor)
-            
-            3. **PRO (Porcentaje de Rebote Ofensivo)**:
-               - Fórmula: `RO_E / (RO_E + RO_O)`
-               - Mide la capacidad de obtener segundas oportunidades
-            
-            4. **TTL (Tasa de Tiros Libres)**:
-               - Fórmula: `TLI / TCI`
-               - Mide la frecuencia de tiros libres respecto a tiros de campo
-            
-            **Importancia**: PETC (40%) > TP (25%) > PRO (20%) > TTL (15%)
-            
-            **Mejora con Elo:**
-            - El sistema Elo aporta información sobre la fuerza histórica del equipo
-            - La predicción combina: **60% 4 Factores** + **40% Elo**
-            - Esto mejora la precisión al considerar tanto el estilo de juego actual como el rendimiento histórico
-            
-            **¿Cómo se calcula el Elo?**
-            
-            1. **Inicialización**: Todos los equipos comienzan con **1500 puntos** (estándar universal)
-            
-            2. **Procesamiento de partidos**: Se procesan todos los partidos en orden cronológico
-            
-            3. **Para cada partido**:
-               - Se calcula la probabilidad esperada usando: `P = 1 / (1 + 10^((rating_oponente - rating_equipo - ventaja_casa) / 400))`
-               - Si el equipo gana: `nuevo_rating = rating_actual + 32 × (1.0 - probabilidad_esperada)`
-               - Si el equipo pierde: `nuevo_rating = rating_actual + 32 × (0.0 - probabilidad_esperada)`
-            
-            4. **Parámetros**:
-               - **Rating Base**: 1500 (estándar universal)
-               - **Factor K**: 32 (usado por FiveThirtyEight para NBA)
-               - **Ventaja de Casa**: 100 puntos (equipo local gana ~60% en NBA)
-            
-            **Limitación actual**: Solo se usan los últimos 30 días de partidos. Para mayor precisión, se recomienda usar toda la temporada.
-            """)
-
-
-def render_prediction_section(datos_a, datos_b, equipo_a, equipo_b, df_nba):
-    """
-    Renderiza la sección de predicción de victoria usando el modelo 4 Factores + Elo.
-    
-    Args:
-        datos_a (pd.Series): Datos del equipo A
-        datos_b (pd.Series): Datos del equipo B
-        equipo_a (str): Nombre del equipo A
-        equipo_b (str): Nombre del equipo B
-        df_nba (pd.DataFrame): DataFrame completo con todos los equipos
-    """
-    st.markdown("---")
-    st.markdown("## 🎯 Predicción de Resultado (4 Factores + Elo)")
-    
-    # Calcular los 4 factores
-    factores_a = calcular_cuatro_factores_equipo(datos_a, df_nba)
-    factores_b = calcular_cuatro_factores_equipo(datos_b, df_nba)
-    
-    # Obtener ratings Elo
-    rating_elo_a = datos_a.get('Rating Elo', 1500) if 'Rating Elo' in datos_a.index else 1500
-    rating_elo_b = datos_b.get('Rating Elo', 1500) if 'Rating Elo' in datos_b.index else 1500
-    
-    # Calcular predicción mejorada con Elo
-    prob_a_decimal = predecir_probabilidad_cuatro_factores_elo(
-        factores_a, factores_b, rating_elo_a, rating_elo_b
+def _render_tab_overview(ctx):
+    """Bento grid summary + comparison table."""
+    render_bento_grid(
+        ctx["datos_a"], ctx["datos_b"],
+        ctx["equipo_a"], ctx["equipo_b"],
+        ctx["net_rating_a"], ctx["net_rating_b"],
+        ctx["prob_a"], ctx["prob_b"],
     )
-    prob_b_decimal = 1 - prob_a_decimal
-    
-    # Calcular scores mejorados
-    score_mejorado_a = calcular_score_mejorado_cuatro_factores_elo(factores_a, rating_elo_a)
-    score_mejorado_b = calcular_score_mejorado_cuatro_factores_elo(factores_b, rating_elo_b)
-    
-    prob_a_porc = round(prob_a_decimal * 100, 1)
-    prob_b_porc = round(prob_b_decimal * 100, 1)
-    
-    # Determinar favorito
-    favorito = equipo_a if prob_a_porc > prob_b_porc else equipo_b
-    favorito_prob = max(prob_a_porc, prob_b_porc)
-    
-    # Visualizar resultados con diseño mejorado
-    col_prob_a, col_spacer, col_prob_b = st.columns([2, 1, 2])
-    
-    with col_prob_a:
-        st.markdown(f"### {equipo_a}")
-        st.markdown(f"<div style='text-align: center; padding: 2rem; background: {'#0f1422' if prob_a_porc > prob_b_porc else '#1a2332'}; border-radius: 10px; border: 3px solid {'#00ff88' if prob_a_porc > prob_b_porc else '#1a2332'};'>", unsafe_allow_html=True)
-        st.metric(
-            label="Probabilidad de Victoria",
-            value=f"{prob_a_porc}%",
-            delta=f"Score: {score_mejorado_a:.2f}"
+    render_comparison_table(ctx["comparacion_df"], ctx["equipo_a"], ctx["equipo_b"])
+
+
+# ──────────────────────────────────────────────
+# View — Tab: Analysis
+# ──────────────────────────────────────────────
+
+def _render_analysis_efficiency(ctx):
+    """Sub-section: Efficiency & Pace charts."""
+    eq_a, eq_b = ctx["equipo_a"], ctx["equipo_b"]
+    comp = ctx["comparacion_df"]
+
+    st.markdown(f"### {mi('bolt')} Eficiencia y Ritmo", unsafe_allow_html=True)
+    col1, col2 = st.columns(2)
+    with col1:
+        st.plotly_chart(crear_grafico_ratings(comp, eq_a, eq_b), use_container_width=True)
+    with col2:
+        st.plotly_chart(crear_grafico_pace(comp, eq_a, eq_b), use_container_width=True)
+
+    with st.expander("ℹ️ ¿Qué significan estas métricas?"):
+        st.markdown("""
+        - **Rating Ofensivo**: Puntos anotados por cada 100 posesiones (mayor es mejor)
+        - **Rating Defensivo**: Puntos permitidos por cada 100 posesiones (menor es mejor)
+        - **Ritmo (Pace)**: Velocidad de juego medida en posesiones por 48 minutos
+        """)
+
+
+def _render_analysis_playmaking(ctx):
+    """Sub-section: Playmaking charts (AST/TO, 3P%)."""
+    eq_a, eq_b = ctx["equipo_a"], ctx["equipo_b"]
+    comp = ctx["comparacion_df"]
+
+    st.markdown(
+        f"### {mi('sports_basketball')} Creación de Juego", unsafe_allow_html=True
+    )
+    col1, col2 = st.columns(2)
+    with col1:
+        st.plotly_chart(crear_grafico_ast_to(comp, eq_a, eq_b), use_container_width=True)
+    with col2:
+        st.plotly_chart(crear_grafico_3p(comp, eq_a, eq_b), use_container_width=True)
+
+    with st.expander("ℹ️ ¿Qué significan estas métricas?"):
+        st.markdown("""
+        - **AST/TO**: Ratio asistencias / pérdidas. Valores altos indican mejor manejo de balón
+        - **3P%**: Porcentaje de tiro de 3 puntos. Crítico en el baloncesto moderno
+        """)
+
+
+def _render_analysis_four_factors(ctx):
+    """Sub-section: 4 Factors + Elo deep-dive."""
+    eq_a, eq_b = ctx["equipo_a"], ctx["equipo_b"]
+    df_nba = ctx["df_nba"]
+
+    st.markdown(
+        f"### {mi('functions')} Los 4 Factores + Elo", unsafe_allow_html=True
+    )
+    st.markdown("""
+    Los **4 Factores** son las métricas que más correlacionan con ganar partidos (Oliver, 2004):
+    **PETC** (40%) · **TP** (25%) · **PRO** (20%) · **TTL** (15%) — combinados con el **sistema Elo**.
+    """)
+
+    factores_df = calcular_cuatro_factores_comparacion(
+        ctx["datos_a"], ctx["datos_b"], eq_a, eq_b, df_nba
+    )
+
+    col1, col2 = st.columns(2)
+    with col1:
+        st.plotly_chart(
+            crear_grafico_cuatro_factores(factores_df, eq_a, eq_b),
+            use_container_width=True,
         )
-        st.markdown(f"<div style='color: #b4b4ff; font-size: 0.75rem; margin-top: 0.5rem;'>Elo: {rating_elo_a:.0f}</div>", unsafe_allow_html=True)
-        st.markdown("</div>", unsafe_allow_html=True)
-    
-    with col_spacer:
-        st.markdown("<br><br>", unsafe_allow_html=True)
-        st.markdown("### VS", unsafe_allow_html=True)
-    
-    with col_prob_b:
-        st.markdown(f"### {equipo_b}")
-        st.markdown(f"<div style='text-align: center; padding: 2rem; background: {'#0f1422' if prob_b_porc > prob_a_porc else '#1a2332'}; border-radius: 10px; border: 3px solid {'#00ff88' if prob_b_porc > prob_a_porc else '#1a2332'};'>", unsafe_allow_html=True)
-        st.metric(
-            label="Probabilidad de Victoria",
-            value=f"{prob_b_porc}%",
-            delta=f"Score: {score_mejorado_b:.2f}"
+    with col2:
+        st.plotly_chart(
+            crear_grafico_radar_cuatro_factores(factores_df, eq_a, eq_b),
+            use_container_width=True,
         )
-        st.markdown(f"<div style='color: #b4b4ff; font-size: 0.75rem; margin-top: 0.5rem;'>Elo: {rating_elo_b:.0f}</div>", unsafe_allow_html=True)
-        st.markdown("</div>", unsafe_allow_html=True)
-    
-    # Barra de probabilidad visual
-    st.markdown("###  Visualización de Probabilidades")
-    prob_diff = abs(prob_a_porc - prob_b_porc)
-    
-    if prob_diff < 5:
-        st.warning("⚠️ **Encuentro muy parejo!** La diferencia es menor al 5%. Cualquier equipo puede ganar.")
+
+    if "Rating Elo" in df_nba.columns:
+        st.markdown(
+            f"### {mi('compare_arrows')} Comparación Rating Elo",
+            unsafe_allow_html=True,
+        )
+        st.plotly_chart(
+            crear_comparacion_elo(ctx["rating_elo_a"], ctx["rating_elo_b"], eq_a, eq_b),
+            use_container_width=True,
+        )
+
+        st.markdown(
+            f"### {mi('trending_up')} Scores Mejorados (4 Factores + Elo)",
+            unsafe_allow_html=True,
+        )
+        col1, col2 = st.columns(2)
+        with col1:
+            st.metric(
+                f"{eq_a} — Score Mejorado",
+                f"{ctx['score_a']:.2f}",
+                f"Elo: {ctx['rating_elo_a']:.0f}",
+            )
+        with col2:
+            st.metric(
+                f"{eq_b} — Score Mejorado",
+                f"{ctx['score_b']:.2f}",
+                f"Elo: {ctx['rating_elo_b']:.0f}",
+            )
+
+    st.markdown(f"### {mi('list_alt')} Valores Detallados", unsafe_allow_html=True)
+    st.dataframe(
+        factores_df.style.format({eq_a: "{:.3f}", eq_b: "{:.3f}"}),
+        use_container_width=True,
+    )
+
+    with st.expander("ℹ️ Más sobre los 4 Factores + Elo"):
+        st.markdown("""
+        **Referencia**: [DSBasketball - 4 Factores](https://dsbasketball.es/index.php/glosario/5-4-factores-four-factor)
+
+        **Los 4 Factores** identifican las fortalezas y debilidades estratégicas de un equipo:
+
+        1. **PETC (Porcentaje Efectivo de Tiro de Campo)**:
+           - Fórmula: `100 × (TCC + 0.5 × TCC3) / TCI`
+           - Mide la efectividad en tiros, dando más peso a los triples
+
+        2. **TP (Tasa de Pérdidas)**:
+           - Fórmula: `PER / (TCI + 0.44 × TLI + PER)`
+           - Mide el control del balón (menor es mejor)
+
+        3. **PRO (Porcentaje de Rebote Ofensivo)**:
+           - Fórmula: `RO_E / (RO_E + RO_O)`
+           - Mide la capacidad de obtener segundas oportunidades
+
+        4. **TTL (Tasa de Tiros Libres)**:
+           - Fórmula: `TLI / TCI`
+           - Mide la frecuencia de tiros libres respecto a tiros de campo
+
+        **Importancia**: PETC (40%) > TP (25%) > PRO (20%) > TTL (15%)
+
+        **Mejora con Elo:**
+        - El sistema Elo aporta información sobre la fuerza histórica del equipo
+        - La predicción combina: **60% 4 Factores** + **40% Elo**
+        - Esto mejora la precisión al considerar tanto el estilo de juego actual como el rendimiento histórico
+
+        **¿Cómo se calcula el Elo?**
+
+        1. **Inicialización**: Todos los equipos comienzan con **1500 puntos** (estándar universal)
+
+        2. **Procesamiento de partidos**: Se procesan todos los partidos en orden cronológico
+
+        3. **Para cada partido**:
+           - Se calcula la probabilidad esperada usando: `P = 1 / (1 + 10^((rating_oponente - rating_equipo - ventaja_casa) / 400))`
+           - Si el equipo gana: `nuevo_rating = rating_actual + 32 × (1.0 - probabilidad_esperada)`
+           - Si el equipo pierde: `nuevo_rating = rating_actual + 32 × (0.0 - probabilidad_esperada)`
+
+        4. **Parámetros**:
+           - **Rating Base**: 1500 (estándar universal)
+           - **Factor K**: 32 (usado por FiveThirtyEight para NBA)
+           - **Ventaja de Casa**: 100 puntos (equipo local gana ~60% en NBA)
+
+        **Limitación actual**: Solo se usan los últimos 30 días de partidos. Para mayor precisión, se recomienda usar toda la temporada.
+        """)
+
+
+def _render_tab_analysis(ctx):
+    """Analysis tab with horizontal sub-navigation for progressive disclosure."""
+    seccion = st.radio(
+        "Sección de análisis",
+        ["Eficiencia", "Creación de Juego", "4 Factores + Elo"],
+        horizontal=True,
+        label_visibility="collapsed",
+    )
+
+    if seccion == "Eficiencia":
+        _render_analysis_efficiency(ctx)
+    elif seccion == "Creación de Juego":
+        _render_analysis_playmaking(ctx)
     else:
-        st.success(f"✅ **{favorito}** es el favorito con un {favorito_prob}% de probabilidad de victoria.")
-    
-    # Barra de progreso visual
-    st.markdown(f"""
-    <div style='background: #0f1422; border: 1px solid #1a2332; border-radius: 10px; padding: 1rem; margin: 1rem 0;'>
-        <div style='display: flex; justify-content: space-between; margin-bottom: 0.5rem; color: #b4b4ff;'>
-            <span><strong>{equipo_a}</strong></span>
-            <span><strong>{equipo_b}</strong></span>
-        </div>
-        <div style='display: flex; height: 40px; border-radius: 5px; overflow: hidden; background: #1a2332;'>
-            <div style='background: linear-gradient(90deg, #00ff88 0%, #00d9ff 100%); width: {prob_a_porc}%; display: flex; align-items: center; justify-content: center; color: #0a0e27; font-weight: bold; font-family: monospace;'>
-                {prob_a_porc}%
-            </div>
-            <div style='background: linear-gradient(90deg, #ff4444 0%, #ff8c00 100%); width: {prob_b_porc}%; display: flex; align-items: center; justify-content: center; color: white; font-weight: bold; font-family: monospace;'>
-                {prob_b_porc}%
-            </div>
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
-    
-    # Información adicional
+        _render_analysis_four_factors(ctx)
+
+
+# ──────────────────────────────────────────────
+# View — Tab: Prediction
+# ──────────────────────────────────────────────
+
+def _render_tab_prediction(ctx):
+    """Win probability: verdict first, then head-to-head cards, then methodology."""
+    eq_a, eq_b = ctx["equipo_a"], ctx["equipo_b"]
+    prob_a_pct = round(ctx["prob_a"] * 100, 1)
+    prob_b_pct = round(ctx["prob_b"] * 100, 1)
+    score_a, score_b = ctx["score_a"], ctx["score_b"]
+    elo_a, elo_b = ctx["rating_elo_a"], ctx["rating_elo_b"]
+
+    st.markdown(
+        f"## {mi('psychology')} Predicción del Partido (4 Factores + Elo)",
+        unsafe_allow_html=True,
+    )
+
+    favorito = eq_a if prob_a_pct > prob_b_pct else eq_b
+    favorito_prob = max(prob_a_pct, prob_b_pct)
+
+    if abs(prob_a_pct - prob_b_pct) < 5:
+        st.warning(
+            f"**Partido cerrado.** La diferencia es menor al 5%. Cualquier equipo puede ganar."
+        )
+    else:
+        st.success(
+            f"**{favorito}** es favorito con un **{favorito_prob}%** de probabilidad de victoria."
+        )
+
+    col_a, col_vs, col_b = st.columns([2, 1, 2])
+
+    with col_a:
+        cls_a = "prediction-card favorite" if prob_a_pct > prob_b_pct else "prediction-card"
+        st.markdown(f"<div class='{cls_a}'>", unsafe_allow_html=True)
+        st.metric(eq_a, f"{prob_a_pct}%", f"Score: {score_a:.2f}")
+        st.markdown(
+            f"<div class='elo-badge'>Elo: {elo_a:.0f}</div></div>",
+            unsafe_allow_html=True,
+        )
+
+    with col_vs:
+        st.markdown(
+            "<div style='display:flex;align-items:center;justify-content:center;height:100%;'>"
+            "<span class='hero-vs' style='font-size:1rem;padding:0.5rem 1.5rem;'>VS</span>"
+            "</div>",
+            unsafe_allow_html=True,
+        )
+
+    with col_b:
+        cls_b = "prediction-card favorite" if prob_b_pct > prob_a_pct else "prediction-card"
+        st.markdown(f"<div class='{cls_b}'>", unsafe_allow_html=True)
+        st.metric(eq_b, f"{prob_b_pct}%", f"Score: {score_b:.2f}")
+        st.markdown(
+            f"<div class='elo-badge'>Elo: {elo_b:.0f}</div></div>",
+            unsafe_allow_html=True,
+        )
+
     with st.expander("ℹ️ Sobre el Modelo de Predicción (4 Factores + Elo)"):
         st.markdown(f"""
         **Metodología:**
         - Este modelo combina los **4 Factores** (60%) con el **sistema Elo** (40%) para predecir resultados
         - Los 4 Factores evalúan el estilo de juego actual: PETC (40%), TP (25%), PRO (20%), TTL (15%)
         - El sistema Elo aporta información sobre la fuerza histórica del equipo basada en resultados
-        
-        **Detalles del Equipo A ({equipo_a}):**
-        - Score Mejorado: **{score_mejorado_a:.2f}**
-        - Rating Elo: **{rating_elo_a:.0f}**
-        - Probabilidad: **{prob_a_porc}%**
-        
-        **Detalles del Equipo B ({equipo_b}):**
-        - Score Mejorado: **{score_mejorado_b:.2f}**
-        - Rating Elo: **{rating_elo_b:.0f}**
-        - Probabilidad: **{prob_b_porc}%**
-        
+
+        **Detalles del Equipo A ({eq_a}):**
+        - Score Mejorado: **{score_a:.2f}**
+        - Rating Elo: **{elo_a:.0f}**
+        - Probabilidad: **{prob_a_pct}%**
+
+        **Detalles del Equipo B ({eq_b}):**
+        - Score Mejorado: **{score_b:.2f}**
+        - Rating Elo: **{elo_b:.0f}**
+        - Probabilidad: **{prob_b_pct}%**
+
         **Limitaciones:**
         - Este modelo no considera factores como lesiones, descanso, jugar en casa/visitante
         - Los resultados reales pueden variar significativamente
@@ -433,186 +899,242 @@ def render_prediction_section(datos_a, datos_b, equipo_a, equipo_b, df_nba):
         """)
 
 
-def main():
-    """Función principal de la aplicación."""
-    
-    # 1. Configuración inicial de temporada
-    temporada_actual = obtener_temporada_actual()
-    temporada_inicial = temporada_actual
-    if not validar_temporada_disponible(temporada_actual):
-        año_inicio = int(temporada_actual.split('-')[0])
-        año_anterior = año_inicio - 1
-        temporada_inicial = f"{año_anterior}-{str(año_inicio)[-2:]}"
-    
-    temporadas_disponibles = generar_lista_temporadas(temporada_inicial, NUM_TEMPORADAS_RECIENTES)
-    try:
-        indice_default = temporadas_disponibles.index(temporada_inicial)
-    except ValueError:
-        indice_default = 0
+# ──────────────────────────────────────────────
+# View — Rankings (standalone page)
+# ──────────────────────────────────────────────
 
-    # ==========================================
-    # SIDEBAR: LOGO Y CONFIGURACIÓN
-    # ==========================================
-    
-    # 2. Logo local
-    try:
-        st.sidebar.image("assets/LOGOSIDE.PNG", use_container_width=True)
-    except:
-        st.sidebar.error("⚠️ No se encontró LOGOSIDE.PNG en assets")
-        
-    st.sidebar.markdown("---")
+def _render_rankings_page(temporada):
+    """Standalone Elo Rankings page with Top 3 podium."""
+    df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
+    if df_nba_raw.empty:
+        st.error("No se pudieron cargar los datos.")
+        st.stop()
 
-    # 3. Configuración de la Sidebar
-    st.sidebar.markdown("### ⚙️ CONFIG")
-    
-    st.sidebar.markdown(f"""
-    <div style='text-align: center; padding: 0.75rem; background: #0f1422; border: 1px solid #00ff88; 
-    border-radius: 8px; color: #00ff88; margin-bottom: 1rem;'>
-        <div style='font-size: 0.7rem; color: #b4b4ff; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 0.25rem;'>Temporada</div>
-        <div style='font-size: 1.25rem; font-weight: 700; font-family: monospace;'>{temporada_inicial}</div>
-    </div>
-    """, unsafe_allow_html=True)
-    
-    temporada_seleccionada = st.sidebar.selectbox(
-        "TEMPORADA",
-        temporadas_disponibles,
-        index=indice_default
+    df_nba = procesar_datos_nba(df_nba_raw)
+    df_nba = agregar_ratings_elo(df_nba, temporada=temporada)
+
+    st.markdown(
+        f"## {mi('leaderboard')} Rankings Elo — {temporada}",
+        unsafe_allow_html=True,
     )
-    
-    # 4. Partidos de Hoy (Botones interactivos)
-    render_partidos_hoy_sidebar()
-    
-    st.sidebar.markdown("---")
-    
-    # Sistema de actualización inteligente
-    from utils.data_updater import DataUpdater
-    updater = DataUpdater()
-    
-    # Mostrar estado de actualización
-    with st.sidebar.expander("🔄 Estado de Actualización"):
-        estado = updater.obtener_estado_actualizacion(temporada_seleccionada)
-        
-        col1, col2 = st.columns(2)
-        with col1:
-            if estado['equipos']['necesita_actualizar']:
-                st.warning("📊 Equipos")
-            else:
-                st.success("📊 Equipos")
-        
-        with col2:
-            if estado['partidos']['necesita_actualizar']:
-                st.warning("🏀 Partidos")
-            else:
-                st.success("🏀 Partidos")
-        
-        col3, col4 = st.columns(2)
-        with col3:
-            if estado['ratings_elo']['necesita_actualizar']:
-                st.warning("⚔️ Elo")
-            else:
-                st.success("⚔️ Elo")
-        
-        with col4:
-            if estado['factores_cuatro']['necesita_actualizar']:
-                st.warning("📈 4 Factores")
-            else:
-                st.success("📈 4 Factores")
-    
-    # Botones de actualización
-    col_act1, col_act2 = st.sidebar.columns(2)
-    with col_act1:
-        if st.button("🔄 Actualizar", use_container_width=True):
-            with st.spinner("Actualizando datos..."):
-                resultado = updater.actualizar_solo_necesario(temporada_seleccionada, forzar=False)
-                if resultado['actualizado']:
-                    st.success(f"✅ Actualizado: {', '.join(resultado['actualizado'])}")
-                if resultado['no_actualizado']:
-                    st.info(f"ℹ️ Ya actualizado: {', '.join(resultado['no_actualizado'])}")
-                if resultado['errores']:
-                    st.error(f"❌ Errores: {len(resultado['errores'])}")
-                obtener_datos_nba.clear()
-                validar_temporada_disponible.clear()
-                st.rerun()
-    
-    with col_act2:
-        if st.button("🔄 Forzar Todo", use_container_width=True):
-            with st.spinner("Forzando actualización completa..."):
-                resultado = updater.actualizar_solo_necesario(temporada_seleccionada, forzar=True)
-                st.success(f"✅ Actualizado: {', '.join(resultado['actualizado'])}")
-                if resultado['errores']:
-                    st.error(f"❌ Errores: {len(resultado['errores'])}")
-                obtener_datos_nba.clear()
-                validar_temporada_disponible.clear()
-                st.rerun()
 
-    # ==========================================
-    # LÓGICA DE VISUALIZACIÓN (EL CAMBIO ESTÁ AQUÍ)
-    # ==========================================
+    if "Rating Elo" not in df_nba.columns:
+        st.info("Los ratings Elo no están disponibles para esta temporada.")
+        return
 
-    # --- CASO A: VISTA DE ESTADÍSTICAS DE UN PARTIDO ---
-    if 'partido_seleccionado' in st.session_state:
-        # Botón para salir de la vista de partido y volver a la comparativa
-        if st.button("⬅️ VOLVER A COMPARAR EQUIPOS", use_container_width=True):
-            del st.session_state.partido_seleccionado
-            st.rerun()
-            
-        mostrar_stats_partido()
-        
-    # --- CASO B: VISTA DE COMPARATIVA DE EQUIPOS (NORMAL) ---
+    rankings = (
+        df_nba[["Equipo", "Rating Elo", "Victorias", "Derrotas"]]
+        .sort_values("Rating Elo", ascending=False)
+        .copy()
+    )
+    rankings.insert(0, "Rank", range(1, len(rankings) + 1))
+
+    top3 = rankings.head(3)
+    medals = ["🥇", "🥈", "🥉"]
+    first_cls = ["podium-card--first", "", ""]
+    podium_order = [1, 0, 2]
+
+    cols = st.columns([1, 1.15, 1])
+    for col_idx, rank_idx in enumerate(podium_order):
+        if rank_idx < len(top3):
+            row = top3.iloc[rank_idx]
+            with cols[col_idx]:
+                st.markdown(
+                    f'<div class="podium-card {first_cls[rank_idx]}">'
+                    f'<div class="podium-rank">{medals[rank_idx]}</div>'
+                    f'<div class="podium-team">{row["Equipo"]}</div>'
+                    f'<div class="podium-elo">{row["Rating Elo"]:.0f}</div>'
+                    f'<div class="podium-record">'
+                    f'{int(row["Victorias"])}W — {int(row["Derrotas"])}L</div>'
+                    f"</div>",
+                    unsafe_allow_html=True,
+                )
+
+    st.markdown("")
+    st.dataframe(rankings, use_container_width=True, hide_index=True)
+
+
+def _render_historial_page(temporada):
+    """Historial de predicciones (partidos reales) y % de acierto en el tiempo."""
+    _start_auto_sync_worker()
+    _sync_historial_predicciones_hoy(temporada)
+    from utils.database import get_db_manager
+    db = get_db_manager()
+    df = db.cargar_predicciones_partidos(temporada)
+
+    st.markdown(
+        f"## {mi('history')} Historial de Predicciones — {temporada}",
+        unsafe_allow_html=True,
+    )
+
+    if df.empty:
+        st.info("Aún no hay predicciones guardadas. Abre un partido del día para generar registros.")
+        return
+
+    # Normalizar fechas
+    df["GAME_DATE"] = pd.to_datetime(df["GAME_DATE"], errors="coerce")
+    df["fecha_prediccion"] = pd.to_datetime(df["fecha_prediccion"], errors="coerce")
+
+    rango = st.radio(
+        "Rango temporal",
+        ["7 días", "30 días", "Temporada completa"],
+        horizontal=True,
+        label_visibility="collapsed",
+    )
+    if rango != "Temporada completa":
+        days = 7 if rango == "7 días" else 30
+        cutoff = pd.Timestamp.now() - pd.Timedelta(days=days)
+        df_view = df[df["fecha_prediccion"] >= cutoff].copy()
     else:
-        # Obtener y procesar datos (con persistencia)
-        df_nba_raw = obtener_datos_nba(temporada=temporada_seleccionada, usar_persistencia=True)
-        if df_nba_raw.empty:
-            st.error("❌ No se pudieron obtener los datos.")
-            st.stop()
-        
-        df_nba = procesar_datos_nba(df_nba_raw)
-        
-        # Agregar ratings de Elo (con persistencia mejorada)
-        df_nba = agregar_ratings_elo(df_nba, temporada=temporada_seleccionada)
-        
-        # Selección de equipos en la Sidebar (Solo aparece si no estamos viendo un partido)
-        st.sidebar.markdown("### 🏀 COMPARAR EQUIPOS")
-        equipos_disponibles = sorted(df_nba['Equipo'].unique().tolist())
-        
-        equipo_a = st.sidebar.selectbox("EQUIPO A", equipos_disponibles, 
-                                       index=equipos_disponibles.index(DEFAULT_TEAM_A) if DEFAULT_TEAM_A in equipos_disponibles else 0)
-        
-        st.sidebar.markdown("<div style='text-align: center; font-size: 1rem; color: #00d9ff; font-weight: 700;'>VS</div>", unsafe_allow_html=True)
-        
-        equipo_b = st.sidebar.selectbox("EQUIPO B", equipos_disponibles, 
-                                       index=equipos_disponibles.index(DEFAULT_TEAM_B) if DEFAULT_TEAM_B in equipos_disponibles else 1)
+        df_view = df.copy()
 
-        # Renderizado de contenido de comparación
-        render_simple_header(equipo_a, equipo_b, temporada_seleccionada)
-        
-        datos_a = df_nba[df_nba['Equipo'] == equipo_a].iloc[0]
-        datos_b = df_nba[df_nba['Equipo'] == equipo_b].iloc[0]
-        
-        # Calcular predicción usando 4 Factores + Elo
-        factores_a = calcular_cuatro_factores_equipo(datos_a, df_nba)
-        factores_b = calcular_cuatro_factores_equipo(datos_b, df_nba)
-        
-        rating_elo_a = datos_a.get('Rating Elo', 1500) if 'Rating Elo' in datos_a.index else 1500
-        rating_elo_b = datos_b.get('Rating Elo', 1500) if 'Rating Elo' in datos_b.index else 1500
-        
-        prob_a = predecir_probabilidad_cuatro_factores_elo(
-            factores_a, factores_b, rating_elo_a, rating_elo_b
+    df_eval = df_view[df_view["acerto"].notna()].copy()
+    total_eval = len(df_eval)
+    acc = float(df_eval["acerto"].mean()) if total_eval > 0 else 0.0
+
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        st.metric("Acierto", f"{acc*100:.1f}%")
+    with c2:
+        st.metric("Predicciones evaluadas", f"{total_eval}")
+    with c3:
+        st.metric("Predicciones totales", f"{len(df_view)}")
+
+    st.markdown("### Evolución temporal")
+    if total_eval > 0 and df_eval["GAME_DATE"].notna().any():
+        daily = (
+            df_eval.dropna(subset=["GAME_DATE"])
+            .groupby(df_eval["GAME_DATE"].dt.date)["acerto"]
+            .mean()
+            .rename("acierto")
+            .to_frame()
         )
-        prob_b = 1 - prob_a
-        
-        # Calcular net ratings para el bento grid (información adicional)
-        net_rating_a = calcular_net_rating(datos_a['Rating Ofensivo'], datos_a['Rating Defensivo'])
-        net_rating_b = calcular_net_rating(datos_b['Rating Ofensivo'], datos_b['Rating Defensivo'])
-        
-        render_bento_grid(datos_a, datos_b, equipo_a, equipo_b, net_rating_a, net_rating_b, prob_a, prob_b)
-        
-        comparacion_df = preparar_comparacion(datos_a, datos_b, equipo_a, equipo_b)
-        render_comparison_tabs(comparacion_df, equipo_a, equipo_b, datos_a, datos_b, df_nba)
-        
-        # Mostrar sección de predicción principal
-        render_prediction_section(datos_a, datos_b, equipo_a, equipo_b, df_nba)
+        st.line_chart(daily)
+    else:
+        st.caption("Aún no hay suficientes partidos finalizados para graficar la evolución.")
+
+    st.markdown("### Detalle (resultado vs predicción)")
+    df_show = df_view.copy()
+    df_show["Prob."] = (df_show["prob_predicha"].fillna(0) * 100).round(1)
+    df_show["Marcador"] = df_show.apply(
+        lambda r: f"{r['VISITOR_SCORE']}–{r['HOME_SCORE']}" if pd.notna(r.get("HOME_SCORE")) and pd.notna(r.get("VISITOR_SCORE")) else "",
+        axis=1,
+    )
+    df_show["Estado"] = df_show["acerto"].map({1: "✅", 0: "❌"}).fillna("—")
+
+    cols = [
+        "GAME_DATE",
+        "VISITOR_TEAM",
+        "HOME_TEAM",
+        "predicho_ganador",
+        "Prob.",
+        "ganador_real",
+        "Estado",
+        "Marcador",
+        "fecha_prediccion",
+    ]
+    cols = [c for c in cols if c in df_show.columns]
+    st.dataframe(
+        df_show[cols].sort_values("fecha_prediccion", ascending=False),
+        use_container_width=True,
+        hide_index=True,
+    )
+
+
+# ──────────────────────────────────────────────
+# Main View — Data loading + tab orchestration
+# ──────────────────────────────────────────────
+
+def _render_main(temporada):
+    """Load data, show team selectors with record, and render tabs."""
+    df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
+    if df_nba_raw.empty:
+        st.error("No se pudieron cargar los datos.")
+        st.stop()
+
+    df_nba = procesar_datos_nba(df_nba_raw)
+    df_nba = agregar_ratings_elo(df_nba, temporada=temporada)
+
+    equipos = sorted(df_nba["Equipo"].unique().tolist())
+
+    st.sidebar.markdown("---")
+    st.sidebar.markdown(
+        f"#### {mi('compare_arrows')} Comparar Equipos",
+        unsafe_allow_html=True,
+    )
+    equipo_a = st.sidebar.selectbox(
+        "Equipo A",
+        equipos,
+        index=equipos.index(DEFAULT_TEAM_A) if DEFAULT_TEAM_A in equipos else 0,
+        key="team_a_select",
+    )
+    equipo_b = st.sidebar.selectbox(
+        "Equipo B",
+        equipos,
+        index=equipos.index(DEFAULT_TEAM_B) if DEFAULT_TEAM_B in equipos else 1,
+        key="team_b_select",
+    )
+
+    rec_a = df_nba[df_nba["Equipo"] == equipo_a].iloc[0]
+    rec_b = df_nba[df_nba["Equipo"] == equipo_b].iloc[0]
+    st.sidebar.caption(
+        f"{equipo_a.split()[-1]}: {int(rec_a['Victorias'])}W–{int(rec_a['Derrotas'])}L  ·  "
+        f"{equipo_b.split()[-1]}: {int(rec_b['Victorias'])}W–{int(rec_b['Derrotas'])}L"
+    )
+
+    st.markdown(
+        f"""
+    <div class="hero-header">
+        <div class="hero-teams">
+            <span class="hero-team">{equipo_a}</span>
+            <span class="hero-vs">VS</span>
+            <span class="hero-team">{equipo_b}</span>
+        </div>
+        <div class="hero-subtitle">NBA Analytics · {temporada}</div>
+    </div>
+    """,
+        unsafe_allow_html=True,
+    )
+
+    datos_a = df_nba[df_nba["Equipo"] == equipo_a].iloc[0]
+    datos_b = df_nba[df_nba["Equipo"] == equipo_b].iloc[0]
+    ctx = _build_match_context(datos_a, datos_b, equipo_a, equipo_b, df_nba)
+
+    tab_overview, tab_analysis, tab_prediction = st.tabs([
+        "Resumen", "Análisis", "Predicción",
+    ])
+
+    with tab_overview:
+        _render_tab_overview(ctx)
+
+    with tab_analysis:
+        _render_tab_analysis(ctx)
+
+    with tab_prediction:
+        _render_tab_prediction(ctx)
+
+
+# ──────────────────────────────────────────────
+# Entry Point
+# ──────────────────────────────────────────────
+
+def main():
+    """Application entry point: sidebar navigation routes to the active view."""
+    temporada, vista = render_sidebar()
+    _start_auto_sync_worker()
+    _sync_historial_predicciones_hoy(temporada)
+
+    if vista == "comparacion":
+        _render_main(temporada)
+    elif vista == "partidos":
+        _render_todays_games_page(temporada)
+    elif vista == "rankings":
+        _render_rankings_page(temporada)
+    elif vista == "historial":
+        _render_historial_page(temporada)
+
+    _render_api_status(temporada)
+
 
 if __name__ == "__main__":
     main()
-

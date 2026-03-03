@@ -125,7 +125,7 @@ def obtener_datos_nba(temporada='2023-24', usar_persistencia=True):
         # Método 2: Usar nba_api como alternativa
         if NBA_API_AVAILABLE:
             try:
-                st.info("🔄 Intentando método alternativo con nba_api...")
+                st.info("Intentando método alternativo con nba_api...")
                 
                 # Obtener estadísticas base (incluyendo datos para 4 Factores)
                 stats_base = leaguedashteamstats.LeagueDashTeamStats(
@@ -165,9 +165,9 @@ def obtener_datos_nba(temporada='2023-24', usar_persistencia=True):
                     how='inner'
                 )
                 
-                st.success("✅ Datos obtenidos usando nba_api")
+                st.success("Datos obtenidos usando nba_api")
             except Exception as e2:
-                st.error(f"❌ Ambos métodos fallaron. Error en nba_api: {type(e2).__name__}: {e2}")
+                st.error(f"Ambos métodos fallaron. Error en nba_api: {type(e2).__name__}: {e2}")
                 st.error(f"Error inicial en requests: {type(e).__name__}")
                 # Intentar cargar datos guardados como último recurso
                 if usar_persistencia:
@@ -176,35 +176,34 @@ def obtener_datos_nba(temporada='2023-24', usar_persistencia=True):
                         db = get_db_manager()
                         df_nba = db.cargar_equipos(temporada)
                         if not df_nba.empty:
-                            st.warning("⚠️ Usando datos guardados debido a error en API")
+                            st.warning("Usando datos guardados debido a error en API")
                             return df_nba
                     except Exception:
                         # Fallback a JSON
                         from utils.persistence import cargar_estadisticas_equipos
                         df_nba = cargar_estadisticas_equipos(temporada)
                         if not df_nba.empty:
-                            st.warning("⚠️ Usando datos guardados (JSON) debido a error en API")
+                            st.warning("Usando datos guardados (JSON) debido a error en API")
                             return df_nba
                 return pd.DataFrame()
         else:
-            st.error(f"❌ Error al obtener datos. Causa: {type(e).__name__}: {e}")
-            # Intentar cargar datos guardados como último recurso
+            st.error(f"Error al obtener datos. Causa: {type(e).__name__}: {e}")
             if usar_persistencia:
                 try:
                     from utils.database import get_db_manager
                     db = get_db_manager()
                     df_nba = db.cargar_equipos(temporada)
                     if not df_nba.empty:
-                        st.warning("⚠️ Usando datos guardados debido a error en API")
+                        st.warning("Usando datos guardados debido a error en API")
                         return df_nba
                 except Exception:
                     # Fallback a JSON
                     from utils.persistence import cargar_estadisticas_equipos
                     df_nba = cargar_estadisticas_equipos(temporada)
                     if not df_nba.empty:
-                        st.warning("⚠️ Usando datos guardados (JSON) debido a error en API")
+                        st.warning("Usando datos guardados (JSON) debido a error en API")
                         return df_nba
-            st.info("💡 Tip: Instala nba_api ejecutando: pip install nba-api")
+            st.info("Tip: Instala nba_api ejecutando: pip install nba-api")
             return pd.DataFrame()
     
     # Guardar datos obtenidos si está habilitada la persistencia
