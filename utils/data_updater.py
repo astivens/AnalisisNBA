@@ -9,7 +9,10 @@ from typing import Optional, Dict, Tuple
 from pathlib import Path
 import json
 
-from utils.database import get_db_manager
+from utils.database import get_db_manager, DB_TYPE, DATABASE_URL
+
+# SQLite usa ?; PostgreSQL usa %s
+_PLACEHOLDER = "%s" if (DATABASE_URL and DB_TYPE == "postgresql") else "?"
 
 
 class DataUpdater:
@@ -43,8 +46,7 @@ class DataUpdater:
         cursor.execute('''
             SELECT MAX(fecha_actualizacion) as ultima_actualizacion
             FROM equipos
-            WHERE temporada = ?
-        ''', (temporada,))
+            WHERE temporada = ''' + _PLACEHOLDER, (temporada,))
         
         result = cursor.fetchone()
         conn.close()
@@ -77,8 +79,7 @@ class DataUpdater:
         cursor.execute('''
             SELECT MAX(fecha) as ultima_fecha, MAX(fecha_actualizacion) as ultima_actualizacion
             FROM partidos
-            WHERE temporada = ?
-        ''', (temporada,))
+            WHERE temporada = ''' + _PLACEHOLDER, (temporada,))
         
         result = cursor.fetchone()
         conn.close()
@@ -114,8 +115,7 @@ class DataUpdater:
         cursor.execute('''
             SELECT MAX(fecha_actualizacion) as ultima_actualizacion
             FROM ratings_elo
-            WHERE temporada = ?
-        ''', (temporada,))
+            WHERE temporada = ''' + _PLACEHOLDER, (temporada,))
         
         result = cursor.fetchone()
         conn.close()
@@ -161,8 +161,7 @@ class DataUpdater:
         cursor.execute('''
             SELECT COUNT(*) as count
             FROM factores_cuatro
-            WHERE temporada = ?
-        ''', (temporada,))
+            WHERE temporada = ''' + _PLACEHOLDER, (temporada,))
         
         result = cursor.fetchone()
         conn.close()
@@ -177,8 +176,7 @@ class DataUpdater:
         cursor.execute('''
             SELECT MAX(fecha_calculo) as ultima_calculo
             FROM factores_cuatro
-            WHERE temporada = ?
-        ''', (temporada,))
+            WHERE temporada = ''' + _PLACEHOLDER, (temporada,))
         
         result = cursor.fetchone()
         conn.close()

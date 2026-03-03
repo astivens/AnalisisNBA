@@ -1122,18 +1122,29 @@ def main():
     """Application entry point: sidebar navigation routes to the active view."""
     temporada, vista = render_sidebar()
     _start_auto_sync_worker()
-    _sync_historial_predicciones_hoy(temporada)
+    try:
+        _sync_historial_predicciones_hoy(temporada)
+    except Exception as e:
+        pass  # No bloquear la app si falla el sync en background
 
-    if vista == "comparacion":
-        _render_main(temporada)
-    elif vista == "partidos":
-        _render_todays_games_page(temporada)
-    elif vista == "rankings":
-        _render_rankings_page(temporada)
-    elif vista == "historial":
-        _render_historial_page(temporada)
+    try:
+        if vista == "comparacion":
+            _render_main(temporada)
+        elif vista == "partidos":
+            _render_todays_games_page(temporada)
+        elif vista == "rankings":
+            _render_rankings_page(temporada)
+        elif vista == "historial":
+            _render_historial_page(temporada)
+    except Exception as e:
+        st.error(f"Error al cargar la vista: {type(e).__name__}: {e}")
+        import traceback
+        st.code(traceback.format_exc(), language="text")
 
-    _render_api_status(temporada)
+    try:
+        _render_api_status(temporada)
+    except Exception:
+        pass  # No bloquear si falla el indicador de estado
 
 
 if __name__ == "__main__":
