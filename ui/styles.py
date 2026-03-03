@@ -153,6 +153,55 @@ p, span, div, li {
 }
 
 /* ═══════════════════════════════════════════════
+   Loading Skeleton Animation
+   ═══════════════════════════════════════════════ */
+@keyframes skeleton-shimmer {
+    0% { background-position: -200% 0; }
+    100% { background-position: 200% 0; }
+}
+
+.loading-skeleton {
+    background: linear-gradient(
+        90deg,
+        var(--md-surface-container) 25%,
+        var(--md-surface-container-high) 50%,
+        var(--md-surface-container) 75%
+    );
+    background-size: 200% 100%;
+    animation: skeleton-shimmer 1.5s ease-in-out infinite;
+    border-radius: var(--shape-md);
+}
+
+.loading-spinner {
+    display: inline-block;
+    width: 40px;
+    height: 40px;
+    border: 3px solid var(--md-surface-container-high);
+    border-top-color: var(--md-primary);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+    to { transform: rotate(360deg); }
+}
+
+.loading-overlay {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1rem;
+    padding: 2rem;
+    min-height: 200px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .loading-skeleton { animation: none; }
+    .loading-spinner { animation: none; }
+}
+
+/* ═══════════════════════════════════════════════
    Material Symbols
    ═══════════════════════════════════════════════ */
 .material-symbols-outlined {

@@ -8,6 +8,27 @@ import pandas as pd
 from .styles import mi
 
 
+def render_loading_skeleton(message="Cargando..."):
+    """
+    Muestra una animación de carga con spinner y skeleton.
+    Usar dentro de un placeholder que se reemplazará con el contenido real.
+    """
+    st.markdown(
+        f"""
+        <div class="loading-overlay">
+            <div class="loading-spinner"></div>
+            <span style="color: var(--md-on-surface-variant); font-size: 0.95rem;">{message}</span>
+            <div style="display: flex; gap: 8px; margin-top: 0.5rem;">
+                <div class="loading-skeleton" style="width: 120px; height: 24px;"></div>
+                <div class="loading-skeleton" style="width: 80px; height: 24px;"></div>
+                <div class="loading-skeleton" style="width: 100px; height: 24px;"></div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def render_comparison_table(comparacion_df, equipo_a, equipo_b):
     """
     Renderiza una tabla de comparación estilo Material Design.

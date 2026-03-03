@@ -7,6 +7,7 @@ from .components import (
     render_simple_header,
     render_metric_card,
     render_bento_grid,
+    render_loading_skeleton,
 )
 from .styles import apply_custom_styles, mi, get_material_icon
 
@@ -15,6 +16,7 @@ __all__ = [
     "render_simple_header",
     "render_metric_card",
     "render_bento_grid",
+    "render_loading_skeleton",
     "apply_custom_styles",
     "mi",
     "get_material_icon",

@@ -64,5 +64,13 @@ O conectar el repositorio desde el Dashboard de Railway (Deploy from GitHub repo
 - Rankings Elo actualizados
 - Análisis 4 Factores con visualizaciones interactivas
 
-## Configuración Adicional
-El proyecto incluye un Dockerfile y docker-compose.yml para desarrollo local y despliegue alternativo si es necesario.
+## Por qué la carga puede ser más lenta que en local
+
+En producción (Railway) la app puede tardar más que en desarrollo local por:
+
+1. **PostgreSQL en red**: Cada consulta a la BD implica latencia de red (vs SQLite local en disco).
+2. **API de NBA**: La primera carga o cuando la BD está vacía llama a la API externa, que puede ser lenta o tener rate limits.
+3. **Cálculo de Elo**: Carga partidos de varias temporadas desde la BD para calcular ratings.
+4. **Cold start**: El contenedor puede estar "frío" en la primera petición.
+
+**Optimizaciones aplicadas**: prioridad a BD sobre API, sync en background, cache del estado de datos (30s), animación de carga.

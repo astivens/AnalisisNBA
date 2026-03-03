@@ -41,7 +41,7 @@ from analysis.visualizations import (
     crear_grafico_radar_cuatro_factores,
     crear_grafico_ratings,
 )
-from ui import apply_custom_styles, render_bento_grid, render_comparison_table
+from ui import apply_custom_styles, render_bento_grid, render_comparison_table, render_loading_skeleton
 from ui.styles import mi
 
 
@@ -104,11 +104,22 @@ def _build_match_context(datos_a, datos_b, equipo_a, equipo_b, df_nba):
 # Sidebar
 # ──────────────────────────────────────────────
 
+@st.cache_data(ttl=30)
+def _get_estado_actualizacion(temporada):
+    """Estado de datos (cache 30s para reducir consultas a BD en producción)."""
+    try:
+        updater = DataUpdater()
+        return updater.obtener_estado_actualizacion(temporada)
+    except Exception:
+        return None
+
+
 def _render_api_status(temporada):
     """Minimal API status indicator with popover for details and force-sync."""
     try:
-        updater = DataUpdater()
-        estado = updater.obtener_estado_actualizacion(temporada)
+        estado = _get_estado_actualizacion(temporada)
+        if estado is None:
+            return
 
         keys = ["equipos", "partidos", "ratings_elo", "factores_cuatro"]
         labels_map = {
@@ -156,18 +167,22 @@ def _render_api_status(temporada):
                 st.markdown("---")
                 if st.button("Sincronizar", key="sync_pop", width="stretch"):
                     with st.spinner("Sincronizando..."):
+                        updater = DataUpdater()
                         updater.actualizar_solo_necesario(temporada, forzar=False)
                         obtener_datos_nba.clear()
                         validar_temporada_disponible.clear()
+                        _get_estado_actualizacion.clear()
                         st.rerun()
 
                 if st.button(
                     "Forzar todo", key="force_pop", width="stretch"
                 ):
                     with st.spinner("Forzando actualización completa..."):
+                        updater = DataUpdater()
                         updater.actualizar_solo_necesario(temporada, forzar=True)
                         obtener_datos_nba.clear()
                         validar_temporada_disponible.clear()
+                        _get_estado_actualizacion.clear()
                         st.rerun()
     except Exception:
         pass
@@ -553,11 +568,14 @@ def _render_todays_games_page(temporada):
     )
     st.caption(fecha_fmt)
 
+    placeholder = st.empty()
     try:
-        with st.spinner("Cargando partidos..."):
-            hoy_str = hoy.strftime("%Y-%m-%d")
-            sb = scoreboardv3.ScoreboardV3(game_date=hoy_str)
-            juegos = sb.get_dict().get("scoreboard", {}).get("games", [])
+        with placeholder.container():
+            render_loading_skeleton("Cargando partidos del día...")
+        hoy_str = hoy.strftime("%Y-%m-%d")
+        sb = scoreboardv3.ScoreboardV3(game_date=hoy_str)
+        juegos = sb.get_dict().get("scoreboard", {}).get("games", [])
+        placeholder.empty()
 
         if not juegos:
             st.info("No hay partidos programados para hoy.")
@@ -625,6 +643,7 @@ def _render_todays_games_page(temporada):
                         st.rerun()
 
     except Exception as e:
+        placeholder.empty()
         st.error(f"Error al cargar partidos: {e}")
 
 
@@ -904,8 +923,11 @@ def _render_tab_prediction(ctx):
 
 def _render_rankings_page(temporada):
     """Standalone Elo Rankings page with Top 3 podium."""
-    with st.spinner("Cargando datos..."):
-        df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
+    placeholder = st.empty()
+    with placeholder.container():
+        render_loading_skeleton("Cargando rankings Elo...")
+    df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
+    placeholder.empty()
     if df_nba_raw.empty:
         st.error("No se pudieron cargar los datos.")
         st.stop()
@@ -957,9 +979,12 @@ def _render_rankings_page(temporada):
 def _render_historial_page(temporada):
     """Historial de predicciones (partidos reales) y % de acierto en el tiempo."""
     from utils.database import get_db_manager
-    with st.spinner("Cargando historial..."):
-        db = get_db_manager()
-        df = db.cargar_predicciones_partidos(temporada)
+    placeholder = st.empty()
+    with placeholder.container():
+        render_loading_skeleton("Cargando historial de predicciones...")
+    db = get_db_manager()
+    df = db.cargar_predicciones_partidos(temporada)
+    placeholder.empty()
 
     st.markdown(
         f"## {mi('history')} Historial de Predicciones — {temporada}",
@@ -1046,8 +1071,11 @@ def _render_historial_page(temporada):
 
 def _render_main(temporada):
     """Load data, show team selectors with record, and render tabs."""
-    with st.spinner("Cargando datos..."):
-        df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
+    placeholder = st.empty()
+    with placeholder.container():
+        render_loading_skeleton("Cargando datos de equipos...")
+    df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
+    placeholder.empty()
     if df_nba_raw.empty:
         st.error("No se pudieron cargar los datos.")
         st.stop()
