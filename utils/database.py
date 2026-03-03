@@ -11,19 +11,38 @@ from typing import Optional, Dict, List, Tuple
 import json
 import os
 
+import psycopg2
+import psycopg2.extras
+from psycopg2 import sql
+import os
+from urllib.parse import urlparse
+
 # Configuración de base de datos desde variables de entorno
-DB_TYPE = os.getenv('DB_TYPE', 'sqlite').lower()  # 'sqlite' o 'postgresql'
-DB_PATH = os.getenv('DB_PATH', 'data/nba_analytics.db')
+# Por defecto: sqlite si no hay DATABASE_URL (p. ej. despliegue sin PostgreSQL); postgresql si hay DATABASE_URL
+DATABASE_URL = os.getenv("DATABASE_URL")
+DB_TYPE = os.getenv("DB_TYPE", "postgresql" if DATABASE_URL else "sqlite").lower()  # 'sqlite' o 'postgresql'
+DB_PATH = os.getenv("DB_PATH", "data/nba_analytics.db")
 
 # Directorio para base de datos
-DATA_DIR = Path('data')
+DATA_DIR = Path("data")
 try:
     DATA_DIR.mkdir(exist_ok=True)
     # Asegurar permisos del directorio
     import os
+
     os.chmod(DATA_DIR, 0o755)
 except Exception:
     pass
+
+# Configurar PostgreSQL si se proporciona DATABASE_URL
+if DATABASE_URL and DB_TYPE == "postgresql":
+    parsed = urlparse(DATABASE_URL)
+    DB_HOST = parsed.hostname
+    DB_PORT = parsed.port or 5432
+    DB_NAME = parsed.path.lstrip("/")
+    DB_USER = parsed.username
+    DB_PASSWORD = parsed.password
+    DB_PATH = None  # No usar path para PostgreSQL
 
 # Ruta completa para SQLite
 if not os.path.isabs(DB_PATH):
@@ -44,11 +63,11 @@ class DatabaseManager:
     Gestor de base de datos con abstracción para facilitar migración futura.
     Actualmente usa SQLite, pero el diseño permite cambiar a PostgreSQL fácilmente.
     """
-    
+
     def __init__(self, db_path: Optional[Path] = None):
         """
         Inicializa el gestor de base de datos.
-        
+
         Args:
             db_path: Ruta al archivo de base de datos (default: data/nba_analytics.db)
         """
@@ -57,24 +76,30 @@ class DatabaseManager:
             self.db_path = Path(db_path)
         else:
             self.db_path = Path(DB_PATH)
-        
+
         # Convertir a ruta absoluta para evitar problemas
         if not self.db_path.is_absolute():
             self.db_path = Path.cwd() / self.db_path
-        
-        # Asegurar que el directorio existe
+
+        # Asegurar que el directorio existe (Railway usa /workspace)
         try:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            # Ajustar permisos para Railway
+            import os
+
+            os.chmod(self.db_path.parent, 0o755)
         except Exception as e:
             # Si falla, intentar con ruta en directorio actual
             try:
-                self.db_path = Path.cwd() / 'data' / 'nba_analytics.db'
+                self.db_path = Path.cwd() / "data" / "nba_analytics.db"
                 self.db_path.parent.mkdir(parents=True, exist_ok=True)
+                os.chmod(self.db_path.parent, 0o755)
             except Exception:
-                raise Exception(f"No se pudo crear directorio para BD: {self.db_path.parent}. Error: {e}")
-        
+                # Ignorar errores de permisos en Railway
+                pass
+
         self._init_database()
-    
+
     def _get_connection(self):
         """Obtiene una conexión a la base de datos."""
         # Asegurar que el directorio existe
@@ -84,10 +109,10 @@ class DatabaseManager:
                 db_dir.mkdir(parents=True, exist_ok=True)
             except Exception as e:
                 raise Exception(f"No se pudo crear directorio {db_dir}: {e}")
-        
+
         # Convertir a string absoluto para evitar problemas de rutas
         db_path_str = str(self.db_path.absolute())
-        
+
         try:
             # Intentar conectar
             conn = sqlite3.connect(db_path_str, timeout=10.0)
@@ -102,24 +127,27 @@ class DatabaseManager:
                     # Intentar ajustar permisos (puede fallar, ignorar)
                     try:
                         import os
+
                         os.chmod(db_path_str, 0o644)
                     except Exception:
                         pass
-                
+
                 # Reintentar conexión
                 conn = sqlite3.connect(db_path_str, timeout=10.0)
                 conn.row_factory = sqlite3.Row
                 return conn
             except Exception as e2:
-                raise Exception(f"No se pudo conectar a BD en {db_path_str}. Error original: {e}. Error al reintentar: {e2}")
-    
+                raise Exception(
+                    f"No se pudo conectar a BD en {db_path_str}. Error original: {e}. Error al reintentar: {e2}"
+                )
+
     def _init_database(self):
         """Inicializa las tablas de la base de datos."""
         conn = self._get_connection()
         cursor = conn.cursor()
-        
+
         # Tabla de equipos
-        cursor.execute('''
+        cursor.execute("""
             CREATE TABLE IF NOT EXISTS equipos (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 team_id TEXT UNIQUE NOT NULL,
@@ -129,10 +157,10 @@ class DatabaseManager:
                 fecha_actualizacion TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(team_id, temporada)
             )
-        ''')
-        
+        """)
+
         # Tabla de partidos
-        cursor.execute('''
+        cursor.execute("""
             CREATE TABLE IF NOT EXISTS partidos (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 game_id TEXT UNIQUE NOT NULL,
@@ -145,10 +173,10 @@ class DatabaseManager:
                 datos_completos TEXT,  -- JSON con datos adicionales
                 fecha_actualizacion TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
-        ''')
-        
+        """)
+
         # Tabla de ratings Elo
-        cursor.execute('''
+        cursor.execute("""
             CREATE TABLE IF NOT EXISTS ratings_elo (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 equipo TEXT NOT NULL,
@@ -157,10 +185,10 @@ class DatabaseManager:
                 fecha_actualizacion TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(equipo, temporada)
             )
-        ''')
-        
+        """)
+
         # Tabla de 4 Factores calculados
-        cursor.execute('''
+        cursor.execute("""
             CREATE TABLE IF NOT EXISTS factores_cuatro (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 equipo TEXT NOT NULL,
@@ -173,10 +201,10 @@ class DatabaseManager:
                 fecha_calculo TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(equipo, temporada)
             )
-        ''')
+        """)
 
         # Tabla de historial de predicciones por partido (solo partidos reales)
-        cursor.execute('''
+        cursor.execute("""
             CREATE TABLE IF NOT EXISTS predicciones_partidos (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 game_id TEXT UNIQUE NOT NULL,
@@ -193,258 +221,303 @@ class DatabaseManager:
                 fecha_prediccion TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 fecha_actualizacion TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
-        ''')
-        
+        """)
+
         # Índices para optimizar consultas
-        cursor.execute('CREATE INDEX IF NOT EXISTS idx_partidos_temporada ON partidos(temporada)')
-        cursor.execute('CREATE INDEX IF NOT EXISTS idx_partidos_fecha ON partidos(fecha)')
-        cursor.execute('CREATE INDEX IF NOT EXISTS idx_equipos_temporada ON equipos(temporada)')
-        cursor.execute('CREATE INDEX IF NOT EXISTS idx_elo_temporada ON ratings_elo(temporada)')
-        cursor.execute('CREATE INDEX IF NOT EXISTS idx_factores_temporada ON factores_cuatro(temporada)')
-        cursor.execute('CREATE INDEX IF NOT EXISTS idx_pred_temporada ON predicciones_partidos(temporada)')
-        cursor.execute('CREATE INDEX IF NOT EXISTS idx_pred_fecha ON predicciones_partidos(game_date)')
-        
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_partidos_temporada ON partidos(temporada)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_partidos_fecha ON partidos(fecha)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_equipos_temporada ON equipos(temporada)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_elo_temporada ON ratings_elo(temporada)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_factores_temporada ON factores_cuatro(temporada)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_pred_temporada ON predicciones_partidos(temporada)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_pred_fecha ON predicciones_partidos(game_date)"
+        )
+
         conn.commit()
         conn.close()
-    
+
     # ========== MÉTODOS PARA EQUIPOS ==========
-    
+
     def guardar_equipos(self, df_equipos: pd.DataFrame, temporada: str):
         """
         Guarda estadísticas de equipos en la base de datos.
-        
+
         Args:
             df_equipos: DataFrame con estadísticas de equipos
             temporada: Temporada actual
         """
         conn = self._get_connection()
         cursor = conn.cursor()
-        
+
         for _, row in df_equipos.iterrows():
-            team_id = str(row.get('TEAM_ID', ''))
-            nombre = row.get('TEAM_NAME', row.get('Equipo', ''))
+            team_id = str(row.get("TEAM_ID", ""))
+            nombre = row.get("TEAM_NAME", row.get("Equipo", ""))
             datos_json = json.dumps(row.to_dict(), default=str)
-            
-            cursor.execute('''
+
+            cursor.execute(
+                """
                 INSERT OR REPLACE INTO equipos 
                 (team_id, nombre, temporada, datos, fecha_actualizacion)
                 VALUES (?, ?, ?, ?, ?)
-            ''', (team_id, nombre, temporada, datos_json, datetime.now()))
-        
+            """,
+                (team_id, nombre, temporada, datos_json, datetime.now()),
+            )
+
         conn.commit()
         conn.close()
-    
+
     def cargar_equipos(self, temporada: str) -> pd.DataFrame:
         """
         Carga estadísticas de equipos desde la base de datos.
-        
+
         Args:
             temporada: Temporada a cargar
-            
+
         Returns:
             DataFrame con estadísticas de equipos o DataFrame vacío
         """
         conn = self._get_connection()
-        
-        query = 'SELECT datos FROM equipos WHERE temporada = ?'
+
+        query = "SELECT datos FROM equipos WHERE temporada = ?"
         df = pd.read_sql_query(query, conn, params=(temporada,))
-        
+
         conn.close()
-        
+
         if df.empty:
             return pd.DataFrame()
-        
+
         # Reconstruir DataFrame desde JSON
         equipos_data = []
-        for datos_json in df['datos']:
+        for datos_json in df["datos"]:
             equipos_data.append(json.loads(datos_json))
-        
+
         return pd.DataFrame(equipos_data) if equipos_data else pd.DataFrame()
-    
+
     # ========== MÉTODOS PARA PARTIDOS ==========
-    
+
     def guardar_partidos(self, df_partidos: pd.DataFrame, temporada: str):
         """
         Guarda resultados de partidos en la base de datos.
-        
+
         Args:
             df_partidos: DataFrame con resultados de partidos
             temporada: Temporada actual
         """
         if df_partidos.empty:
             return
-        
+
         conn = self._get_connection()
         cursor = conn.cursor()
-        
+
         for _, row in df_partidos.iterrows():
-            game_id = str(row.get('GAME_ID', ''))
-            fecha = row.get('GAME_DATE', '')
-            equipo_local = row.get('HOME_TEAM', '')
-            equipo_visitante = row.get('VISITOR_TEAM', '')
-            puntos_local = row.get('HOME_SCORE')
-            puntos_visitante = row.get('VISITOR_SCORE')
+            game_id = str(row.get("GAME_ID", ""))
+            fecha = row.get("GAME_DATE", "")
+            equipo_local = row.get("HOME_TEAM", "")
+            equipo_visitante = row.get("VISITOR_TEAM", "")
+            puntos_local = row.get("HOME_SCORE")
+            puntos_visitante = row.get("VISITOR_SCORE")
             datos_json = json.dumps(row.to_dict(), default=str)
-            
-            cursor.execute('''
+
+            cursor.execute(
+                """
                 INSERT OR REPLACE INTO partidos 
                 (game_id, temporada, fecha, equipo_local, equipo_visitante, 
                  puntos_local, puntos_visitante, datos_completos, fecha_actualizacion)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ''', (game_id, temporada, fecha, equipo_local, equipo_visitante,
-                  puntos_local, puntos_visitante, datos_json, datetime.now()))
-        
+            """,
+                (
+                    game_id,
+                    temporada,
+                    fecha,
+                    equipo_local,
+                    equipo_visitante,
+                    puntos_local,
+                    puntos_visitante,
+                    datos_json,
+                    datetime.now(),
+                ),
+            )
+
         conn.commit()
         conn.close()
-    
+
     def cargar_partidos(self, temporada: str) -> pd.DataFrame:
         """
         Carga resultados de partidos desde la base de datos.
-        
+
         Args:
             temporada: Temporada a cargar
-            
+
         Returns:
             DataFrame con resultados de partidos o DataFrame vacío
         """
         conn = self._get_connection()
-        
-        query = '''
+
+        query = """
             SELECT game_id, fecha, equipo_local, equipo_visitante, 
                    puntos_local, puntos_visitante, datos_completos
             FROM partidos 
             WHERE temporada = ?
             ORDER BY fecha
-        '''
+        """
         df = pd.read_sql_query(query, conn, params=(temporada,))
-        
+
         conn.close()
-        
+
         if df.empty:
             return pd.DataFrame()
-        
+
         # Reconstruir DataFrame desde JSON si es necesario
         # O usar las columnas directas
-        if 'datos_completos' in df.columns:
+        if "datos_completos" in df.columns:
             # Opción: usar datos_completos o columnas directas
             df_result = pd.DataFrame()
             for _, row in df.iterrows():
-                datos = json.loads(row['datos_completos'])
-                df_result = pd.concat([df_result, pd.DataFrame([datos])], ignore_index=True)
+                datos = json.loads(row["datos_completos"])
+                df_result = pd.concat(
+                    [df_result, pd.DataFrame([datos])], ignore_index=True
+                )
             return df_result
-        
+
         # Renombrar columnas para compatibilidad
-        df = df.rename(columns={
-            'game_id': 'GAME_ID',
-            'fecha': 'GAME_DATE',
-            'equipo_local': 'HOME_TEAM',
-            'equipo_visitante': 'VISITOR_TEAM',
-            'puntos_local': 'HOME_SCORE',
-            'puntos_visitante': 'VISITOR_SCORE'
-        })
-        
+        df = df.rename(
+            columns={
+                "game_id": "GAME_ID",
+                "fecha": "GAME_DATE",
+                "equipo_local": "HOME_TEAM",
+                "equipo_visitante": "VISITOR_TEAM",
+                "puntos_local": "HOME_SCORE",
+                "puntos_visitante": "VISITOR_SCORE",
+            }
+        )
+
         return df
-    
+
     def obtener_ultima_fecha_partido(self, temporada: str) -> Optional[str]:
         """
         Obtiene la fecha del último partido en la base de datos.
-        
+
         Args:
             temporada: Temporada a consultar
-            
+
         Returns:
             Fecha del último partido en formato YYYY-MM-DD o None
         """
         conn = self._get_connection()
         cursor = conn.cursor()
-        
-        cursor.execute('''
+
+        cursor.execute(
+            """
             SELECT MAX(fecha) as ultima_fecha 
             FROM partidos 
             WHERE temporada = ?
-        ''', (temporada,))
-        
+        """,
+            (temporada,),
+        )
+
         result = cursor.fetchone()
         conn.close()
-        
+
         return result[0] if result and result[0] else None
-    
+
     # ========== MÉTODOS PARA RATINGS ELO ==========
-    
+
     def guardar_ratings_elo(self, ratings: Dict[str, float], temporada: str):
         """
         Guarda ratings Elo en la base de datos.
-        
+
         Args:
             ratings: Diccionario con ratings Elo por equipo
             temporada: Temporada actual
         """
         conn = self._get_connection()
         cursor = conn.cursor()
-        
+
         for equipo, rating in ratings.items():
-            cursor.execute('''
+            cursor.execute(
+                """
                 INSERT OR REPLACE INTO ratings_elo 
                 (equipo, temporada, rating, fecha_actualizacion)
                 VALUES (?, ?, ?, ?)
-            ''', (equipo, temporada, rating, datetime.now()))
-        
+            """,
+                (equipo, temporada, rating, datetime.now()),
+            )
+
         conn.commit()
         conn.close()
-    
+
     def cargar_ratings_elo(self, temporada: str) -> Dict[str, float]:
         """
         Carga ratings Elo desde la base de datos.
-        
+
         Args:
             temporada: Temporada a cargar
-            
+
         Returns:
             Diccionario con ratings Elo por equipo o diccionario vacío
         """
         conn = self._get_connection()
         cursor = conn.cursor()
-        
-        cursor.execute('''
+
+        cursor.execute(
+            """
             SELECT equipo, rating 
             FROM ratings_elo 
             WHERE temporada = ?
-        ''', (temporada,))
-        
+        """,
+            (temporada,),
+        )
+
         results = cursor.fetchall()
         conn.close()
-        
+
         return {row[0]: row[1] for row in results} if results else {}
-    
+
     # ========== MÉTODOS PARA 4 FACTORES ==========
-    
+
     def guardar_factores_cuatro(self, factores_list: List[Dict], temporada: str):
         """
         Guarda los 4 Factores calculados en la base de datos.
-        
+
         Args:
             factores_list: Lista de diccionarios con factores por equipo
             temporada: Temporada actual
         """
         conn = self._get_connection()
         cursor = conn.cursor()
-        
+
         for factores in factores_list:
-            cursor.execute('''
+            cursor.execute(
+                """
                 INSERT OR REPLACE INTO factores_cuatro 
                 (equipo, temporada, petc, tp, pro, ttl, score_ponderado, fecha_calculo)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ''', (
-                factores.get('equipo', ''),
-                temporada,
-                factores.get('petc', 0),
-                factores.get('tp', 0),
-                factores.get('pro', 0),
-                factores.get('ttl', 0),
-                factores.get('score_ponderado', 0),
-                datetime.now()
-            ))
-        
+            """,
+                (
+                    factores.get("equipo", ""),
+                    temporada,
+                    factores.get("petc", 0),
+                    factores.get("tp", 0),
+                    factores.get("pro", 0),
+                    factores.get("ttl", 0),
+                    factores.get("score_ponderado", 0),
+                    datetime.now(),
+                ),
+            )
+
         conn.commit()
         conn.close()
 
@@ -466,7 +539,8 @@ class DatabaseManager:
         conn = self._get_connection()
         cursor = conn.cursor()
 
-        cursor.execute('''
+        cursor.execute(
+            """
             INSERT OR REPLACE INTO predicciones_partidos (
                 game_id, temporada, game_date, equipo_local, equipo_visitante,
                 puntos_local, puntos_visitante,
@@ -480,20 +554,26 @@ class DatabaseManager:
                 COALESCE((SELECT fecha_prediccion FROM predicciones_partidos WHERE game_id = ?), CURRENT_TIMESTAMP),
                 CURRENT_TIMESTAMP
             )
-        ''', (
-            game_id,
-            temporada,
-            str(data.get("GAME_DATE", "") or ""),
-            str(data.get("HOME_TEAM", "") or ""),
-            str(data.get("VISITOR_TEAM", "") or ""),
-            data.get("HOME_SCORE"),
-            data.get("VISITOR_SCORE"),
-            str(data.get("predicho_ganador", "") or ""),
-            float(data.get("prob_predicha")) if data.get("prob_predicha") is not None else None,
-            str(data.get("ganador_real", "") or "") if data.get("ganador_real") is not None else None,
-            int(data.get("acerto")) if data.get("acerto") is not None else None,
-            game_id,
-        ))
+        """,
+            (
+                game_id,
+                temporada,
+                str(data.get("GAME_DATE", "") or ""),
+                str(data.get("HOME_TEAM", "") or ""),
+                str(data.get("VISITOR_TEAM", "") or ""),
+                data.get("HOME_SCORE"),
+                data.get("VISITOR_SCORE"),
+                str(data.get("predicho_ganador", "") or ""),
+                float(data.get("prob_predicha"))
+                if data.get("prob_predicha") is not None
+                else None,
+                str(data.get("ganador_real", "") or "")
+                if data.get("ganador_real") is not None
+                else None,
+                int(data.get("acerto")) if data.get("acerto") is not None else None,
+                game_id,
+            ),
+        )
 
         conn.commit()
         conn.close()
@@ -501,7 +581,7 @@ class DatabaseManager:
     def cargar_predicciones_partidos(self, temporada: str) -> pd.DataFrame:
         """Carga historial de predicciones por partido para una temporada."""
         conn = self._get_connection()
-        query = '''
+        query = """
             SELECT
                 game_id as GAME_ID,
                 temporada,
@@ -519,91 +599,109 @@ class DatabaseManager:
             FROM predicciones_partidos
             WHERE temporada = ?
             ORDER BY COALESCE(game_date, '') DESC, fecha_prediccion DESC
-        '''
+        """
         df = pd.read_sql_query(query, conn, params=(temporada,))
         conn.close()
         return df
-    
+
     def cargar_factores_cuatro(self, temporada: str) -> pd.DataFrame:
         """
         Carga los 4 Factores calculados desde la base de datos.
-        
+
         Args:
             temporada: Temporada a cargar
-            
+
         Returns:
             DataFrame con factores o DataFrame vacío
         """
         conn = self._get_connection()
-        
-        query = '''
+
+        query = """
             SELECT equipo, petc, tp, pro, ttl, score_ponderado, fecha_calculo
             FROM factores_cuatro
             WHERE temporada = ?
-        '''
+        """
         df = pd.read_sql_query(query, conn, params=(temporada,))
-        
+
         conn.close()
-        
+
         return df
-    
+
     # ========== MÉTODOS DE UTILIDAD ==========
-    
+
     def limpiar_datos_antiguos(self, temporadas_a_mantener: int = 5):
         """
         Elimina datos de temporadas antiguas, manteniendo solo las N más recientes.
-        
+
         Args:
             temporadas_a_mantener: Número de temporadas a mantener
         """
         conn = self._get_connection()
         cursor = conn.cursor()
-        
+
         # Obtener temporadas ordenadas
-        cursor.execute('SELECT DISTINCT temporada FROM partidos ORDER BY temporada DESC')
+        cursor.execute(
+            "SELECT DISTINCT temporada FROM partidos ORDER BY temporada DESC"
+        )
         temporadas = [row[0] for row in cursor.fetchall()]
-        
+
         if len(temporadas) > temporadas_a_mantener:
             temporadas_a_eliminar = temporadas[temporadas_a_mantener:]
-            
+
             for temporada in temporadas_a_eliminar:
-                cursor.execute('DELETE FROM partidos WHERE temporada = ?', (temporada,))
-                cursor.execute('DELETE FROM equipos WHERE temporada = ?', (temporada,))
-                cursor.execute('DELETE FROM ratings_elo WHERE temporada = ?', (temporada,))
-        
+                cursor.execute("DELETE FROM partidos WHERE temporada = ?", (temporada,))
+                cursor.execute("DELETE FROM equipos WHERE temporada = ?", (temporada,))
+                cursor.execute(
+                    "DELETE FROM ratings_elo WHERE temporada = ?", (temporada,)
+                )
+
         conn.commit()
         conn.close()
-    
+
     def obtener_estadisticas_db(self) -> Dict:
         """
         Obtiene estadísticas de la base de datos.
-        
+
         Returns:
             Diccionario con estadísticas (tamaño, número de registros, etc.)
         """
         conn = self._get_connection()
         cursor = conn.cursor()
-        
+
         stats = {
-            'tamaño_mb': self.db_path.stat().st_size / (1024 * 1024) if self.db_path.exists() else 0,
-            'num_equipos': cursor.execute('SELECT COUNT(*) FROM equipos').fetchone()[0],
-            'num_partidos': cursor.execute('SELECT COUNT(*) FROM partidos').fetchone()[0],
-            'num_ratings': cursor.execute('SELECT COUNT(*) FROM ratings_elo').fetchone()[0],
-            'temporadas': [row[0] for row in cursor.execute('SELECT DISTINCT temporada FROM partidos').fetchall()]
+            "tamaño_mb": self.db_path.stat().st_size / (1024 * 1024)
+            if self.db_path.exists()
+            else 0,
+            "num_equipos": cursor.execute("SELECT COUNT(*) FROM equipos").fetchone()[0],
+            "num_partidos": cursor.execute("SELECT COUNT(*) FROM partidos").fetchone()[
+                0
+            ],
+            "num_ratings": cursor.execute(
+                "SELECT COUNT(*) FROM ratings_elo"
+            ).fetchone()[0],
+            "temporadas": [
+                row[0]
+                for row in cursor.execute(
+                    "SELECT DISTINCT temporada FROM partidos"
+                ).fetchall()
+            ],
         }
-        
+
         conn.close()
         return stats
 
 
-# Instancia global del gestor de base de datos
-_db_manager: Optional[DatabaseManager] = None
+# Instancia global del gestor de base de datos (SQLite o PostgreSQL)
+_db_manager: Optional[object] = None
 
 
-def get_db_manager() -> DatabaseManager:
-    """Obtiene la instancia global del gestor de base de datos."""
+def get_db_manager():
+    """Obtiene la instancia global del gestor de base de datos (SQLite o PostgreSQL según DB_TYPE y DATABASE_URL)."""
     global _db_manager
     if _db_manager is None:
-        _db_manager = DatabaseManager()
+        if DATABASE_URL and DB_TYPE == "postgresql":
+            from utils.database_postgresql import PostgreSQLDatabaseManager
+            _db_manager = PostgreSQLDatabaseManager()
+        else:
+            _db_manager = DatabaseManager()
     return _db_manager
-

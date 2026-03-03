@@ -11,9 +11,12 @@ __pycache__/
 .env.local
 .env.*.local
 node_modules/
-*.sqlite3
-*.db
 .cache/
 .tmp/
 .railwayignore
 requirements-dev.txt
+Dockerfile
+docker-compose.yml
+.Dockerfile
+*.sqlite3
+*.db

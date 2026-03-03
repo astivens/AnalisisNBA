@@ -1,8 +1,14 @@
 [build]
 builder = "nixpacks"
 
+buildCommand = "pip install -r requirements.txt"
+
 [deploy]
-startCommand = "streamlit run app.py --server.port=8501 --server.address=0.0.0.0"
+startCommand = "streamlit run app.py --server.port=$PORT --server.address=0.0.0.0"
 restartPolicyType = "on_failure"
 restartPolicyMaxRetries = 10
-
+healthCheckCommand = "python -c \"import os, requests; port=os.environ.get('PORT','8501'); requests.get(f'http://localhost:{port}/_stcore/health')\""
+healthCheckInterval = 30
+healthCheckTimeout = 10
+healthCheckRetries = 3
+healthCheckStartPeriod = 10
