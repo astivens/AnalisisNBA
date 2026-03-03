@@ -572,9 +572,10 @@ def _render_todays_games_page(temporada):
     try:
         with placeholder.container():
             render_loading_skeleton("Cargando partidos del día...")
-        hoy_str = hoy.strftime("%Y-%m-%d")
-        sb = scoreboardv3.ScoreboardV3(game_date=hoy_str)
-        juegos = sb.get_dict().get("scoreboard", {}).get("games", [])
+        with st.spinner("Cargando partidos del día..."):
+            hoy_str = hoy.strftime("%Y-%m-%d")
+            sb = scoreboardv3.ScoreboardV3(game_date=hoy_str)
+            juegos = sb.get_dict().get("scoreboard", {}).get("games", [])
         placeholder.empty()
 
         if not juegos:
@@ -926,7 +927,8 @@ def _render_rankings_page(temporada):
     placeholder = st.empty()
     with placeholder.container():
         render_loading_skeleton("Cargando rankings Elo...")
-    df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
+    with st.spinner("Cargando rankings Elo..."):
+        df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
     placeholder.empty()
     if df_nba_raw.empty:
         st.error("No se pudieron cargar los datos.")
@@ -982,8 +984,9 @@ def _render_historial_page(temporada):
     placeholder = st.empty()
     with placeholder.container():
         render_loading_skeleton("Cargando historial de predicciones...")
-    db = get_db_manager()
-    df = db.cargar_predicciones_partidos(temporada)
+    with st.spinner("Cargando historial de predicciones..."):
+        db = get_db_manager()
+        df = db.cargar_predicciones_partidos(temporada)
     placeholder.empty()
 
     st.markdown(
@@ -1074,7 +1077,8 @@ def _render_main(temporada):
     placeholder = st.empty()
     with placeholder.container():
         render_loading_skeleton("Cargando datos de equipos...")
-    df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
+    with st.spinner("Cargando datos de equipos..."):
+        df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
     placeholder.empty()
     if df_nba_raw.empty:
         st.error("No se pudieron cargar los datos.")
