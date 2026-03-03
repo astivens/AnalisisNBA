@@ -10,10 +10,15 @@ from typing import Dict, List, Optional
 
 import pandas as pd
 import psycopg2
+from sqlalchemy import create_engine
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 if not DATABASE_URL:
     raise ValueError("DATABASE_URL es obligatorio para PostgreSQL")
+
+# SQLAlchemy engine para pandas.read_sql_query (evita warnings con psycopg2 directo)
+_SA_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1) if DATABASE_URL.startswith("postgres://") else DATABASE_URL
+_ENGINE = create_engine(_SA_URL)
 
 
 class PostgreSQLDatabaseManager:
@@ -152,10 +157,8 @@ class PostgreSQLDatabaseManager:
         conn.close()
 
     def cargar_equipos(self, temporada: str) -> pd.DataFrame:
-        conn = self._get_connection()
         query = "SELECT datos FROM equipos WHERE temporada = %s"
-        df = pd.read_sql_query(query, conn, params=(temporada,))
-        conn.close()
+        df = pd.read_sql_query(query, _ENGINE, params=(temporada,))
 
         if df.empty:
             return pd.DataFrame()
@@ -216,7 +219,6 @@ class PostgreSQLDatabaseManager:
         conn.close()
 
     def cargar_partidos(self, temporada: str) -> pd.DataFrame:
-        conn = self._get_connection()
         query = """
             SELECT game_id, fecha, equipo_local, equipo_visitante,
                    puntos_local, puntos_visitante, datos_completos
@@ -224,8 +226,7 @@ class PostgreSQLDatabaseManager:
             WHERE temporada = %s
             ORDER BY fecha
         """
-        df = pd.read_sql_query(query, conn, params=(temporada,))
-        conn.close()
+        df = pd.read_sql_query(query, _ENGINE, params=(temporada,))
 
         if df.empty:
             return pd.DataFrame()
@@ -339,14 +340,12 @@ class PostgreSQLDatabaseManager:
         conn.close()
 
     def cargar_factores_cuatro(self, temporada: str) -> pd.DataFrame:
-        conn = self._get_connection()
         query = """
             SELECT equipo, petc, tp, pro, ttl, score_ponderado, fecha_calculo
             FROM factores_cuatro
             WHERE temporada = %s
         """
-        df = pd.read_sql_query(query, conn, params=(temporada,))
-        conn.close()
+        df = pd.read_sql_query(query, _ENGINE, params=(temporada,))
         return df
 
     # ========== MÉTODOS PARA HISTORIAL DE PREDICCIONES ==========
@@ -407,7 +406,6 @@ class PostgreSQLDatabaseManager:
         conn.close()
 
     def cargar_predicciones_partidos(self, temporada: str) -> pd.DataFrame:
-        conn = self._get_connection()
         query = """
             SELECT
                 game_id AS "GAME_ID",
@@ -427,8 +425,7 @@ class PostgreSQLDatabaseManager:
             WHERE temporada = %s
             ORDER BY COALESCE(game_date, '') DESC, fecha_prediccion DESC
         """
-        df = pd.read_sql_query(query, conn, params=(temporada,))
-        conn.close()
+        df = pd.read_sql_query(query, _ENGINE, params=(temporada,))
         return df
 
     # ========== MÉTODOS DE UTILIDAD ==========

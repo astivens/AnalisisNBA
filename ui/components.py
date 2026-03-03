@@ -142,7 +142,7 @@ def render_comparison_table(comparacion_df, equipo_a, equipo_b):
             st.error(f"Error en estilos: {e}")
             df_styled = df_display
 
-        st.dataframe(df_styled, use_container_width=True, hide_index=True)
+        st.dataframe(df_styled, width="stretch", hide_index=True)
 
 
 def render_simple_header(equipo_a, equipo_b, temporada):

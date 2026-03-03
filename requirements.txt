@@ -7,4 +7,5 @@ nba-api>=1.11.0
 urllib3>=2.0.0
 # Base de datos (SQLite viene con Python, psycopg2 para PostgreSQL futuro)
 psycopg2-binary>=2.9.0
+sqlalchemy>=2.0.0
 

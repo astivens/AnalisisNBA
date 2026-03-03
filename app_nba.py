@@ -297,7 +297,7 @@ def main():
     # Pestaña 1: Tabla Completa
     with tab1:
         st.header(f"Comparación Métrica a Métrica: {equipo_a} vs {equipo_b}")
-        st.dataframe(comparacion_df.T.style.highlight_max(axis=0, color='background-color: lightgreen'), use_container_width=True)
+        st.dataframe(comparacion_df.T.style.highlight_max(axis=0, color='background-color: lightgreen'), width="stretch")
         st.caption("Los valores más altos en cada métrica están resaltados en verde.")
 
     # Pestaña 2: Patrones de Juego (Ritmo y Eficiencia)
@@ -313,7 +313,7 @@ def main():
             title='Rating Ofensivo y Defensivo (Puntos por 100 Posesiones)',
             color_discrete_map={'Rating Ofensivo': 'green', 'Rating Defensivo': 'red'}
         )
-        st.plotly_chart(fig_ratings, use_container_width=True)
+        st.plotly_chart(fig_ratings, width="stretch")
         
         pace_data = comparacion_df.loc['Ritmo de Juego'].T.reset_index().rename(columns={'index': 'Equipo'})
         fig_pace = px.bar(
@@ -323,7 +323,7 @@ def main():
             title='Ritmo de Juego (Posesiones por 48 min)',
             labels={'Ritmo de Juego': 'Pace'}
         )
-        st.plotly_chart(fig_pace, use_container_width=True)
+        st.plotly_chart(fig_pace, width="stretch")
 
     # Pestaña 3: Creación de Juego
     with tab3:
@@ -337,7 +337,7 @@ def main():
             title='Ratio Asistencias / Pérdidas (AST/TO)',
             labels={'AST/TO': 'Relación AST/TO'}
         )
-        st.plotly_chart(fig_ast_to, use_container_width=True)
+        st.plotly_chart(fig_ast_to, width="stretch")
         
         p3_data = comparacion_df.loc['3P%'].T.reset_index().rename(columns={'index': 'Equipo'})
         fig_p3 = px.bar(
@@ -347,7 +347,7 @@ def main():
             title='Porcentaje de Tiros de 3 Puntos (3P%)',
             labels={'3P%': '3P%'}
         )
-        st.plotly_chart(fig_p3, use_container_width=True)
+        st.plotly_chart(fig_p3, width="stretch")
         
     # --- Sección de Probabilidad de Victoria ---
     st.markdown("---")

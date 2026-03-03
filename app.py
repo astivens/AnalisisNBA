@@ -154,7 +154,7 @@ def _render_api_status(temporada):
                     st.caption(f"{icon} {labels_map[k]}: {estado[k]['razon']}")
 
                 st.markdown("---")
-                if st.button("Sincronizar", key="sync_pop", use_container_width=True):
+                if st.button("Sincronizar", key="sync_pop", width="stretch"):
                     with st.spinner("Sincronizando..."):
                         updater.actualizar_solo_necesario(temporada, forzar=False)
                         obtener_datos_nba.clear()
@@ -162,7 +162,7 @@ def _render_api_status(temporada):
                         st.rerun()
 
                 if st.button(
-                    "Forzar todo", key="force_pop", use_container_width=True
+                    "Forzar todo", key="force_pop", width="stretch"
                 ):
                     with st.spinner("Forzando actualización completa..."):
                         updater.actualizar_solo_necesario(temporada, forzar=True)
@@ -176,7 +176,7 @@ def _render_api_status(temporada):
 def render_sidebar():
     """Render the sidebar: logo, season, navigation. Returns (season, view)."""
     try:
-        st.sidebar.image("assets/LOGOSIDE.png", use_container_width=True)
+        st.sidebar.image("assets/LOGOSIDE.png", width="stretch")
     except Exception:
         pass
 
@@ -378,7 +378,7 @@ def _render_boxscore_tab(game_id):
                 st.dataframe(
                     df_t1.sort_values("PTS", ascending=False),
                     column_config=col_config,
-                    use_container_width=True,
+                    width="stretch",
                     hide_index=True,
                 )
             with t2:
@@ -386,7 +386,7 @@ def _render_boxscore_tab(game_id):
                 st.dataframe(
                     df_t2.sort_values("PTS", ascending=False),
                     column_config=col_config,
-                    use_container_width=True,
+                    width="stretch",
                     hide_index=True,
                 )
         except Exception:
@@ -409,7 +409,7 @@ def _obtener_partido_hoy_por_id(game_id):
 
 def _render_game_detail(temporada):
     """Full game detail: box score + comparison + prediction in tabs."""
-    if st.button("← Volver a Partidos", use_container_width=True):
+    if st.button("← Volver a Partidos", width="stretch"):
         del st.session_state.partido_seleccionado
         st.rerun()
 
@@ -618,7 +618,7 @@ def _render_todays_games_page(temporada):
                     if st.button(
                         "Ver partido",
                         key=f"btn_{game_id}",
-                        use_container_width=True,
+                        width="stretch",
                     ):
                         st.session_state.partido_seleccionado = game_id
                         st.session_state.nombres_partido = f"{vis} vs {loc}"
@@ -656,9 +656,9 @@ def _render_analysis_efficiency(ctx):
     st.markdown(f"### {mi('bolt')} Eficiencia y Ritmo", unsafe_allow_html=True)
     col1, col2 = st.columns(2)
     with col1:
-        st.plotly_chart(crear_grafico_ratings(comp, eq_a, eq_b), use_container_width=True)
+        st.plotly_chart(crear_grafico_ratings(comp, eq_a, eq_b), width="stretch")
     with col2:
-        st.plotly_chart(crear_grafico_pace(comp, eq_a, eq_b), use_container_width=True)
+        st.plotly_chart(crear_grafico_pace(comp, eq_a, eq_b), width="stretch")
 
     with st.expander("ℹ️ ¿Qué significan estas métricas?"):
         st.markdown("""
@@ -678,9 +678,9 @@ def _render_analysis_playmaking(ctx):
     )
     col1, col2 = st.columns(2)
     with col1:
-        st.plotly_chart(crear_grafico_ast_to(comp, eq_a, eq_b), use_container_width=True)
+        st.plotly_chart(crear_grafico_ast_to(comp, eq_a, eq_b), width="stretch")
     with col2:
-        st.plotly_chart(crear_grafico_3p(comp, eq_a, eq_b), use_container_width=True)
+        st.plotly_chart(crear_grafico_3p(comp, eq_a, eq_b), width="stretch")
 
     with st.expander("ℹ️ ¿Qué significan estas métricas?"):
         st.markdown("""
@@ -710,12 +710,12 @@ def _render_analysis_four_factors(ctx):
     with col1:
         st.plotly_chart(
             crear_grafico_cuatro_factores(factores_df, eq_a, eq_b),
-            use_container_width=True,
+            width="stretch",
         )
     with col2:
         st.plotly_chart(
             crear_grafico_radar_cuatro_factores(factores_df, eq_a, eq_b),
-            use_container_width=True,
+            width="stretch",
         )
 
     if "Rating Elo" in df_nba.columns:
@@ -725,7 +725,7 @@ def _render_analysis_four_factors(ctx):
         )
         st.plotly_chart(
             crear_comparacion_elo(ctx["rating_elo_a"], ctx["rating_elo_b"], eq_a, eq_b),
-            use_container_width=True,
+            width="stretch",
         )
 
         st.markdown(
@@ -749,7 +749,7 @@ def _render_analysis_four_factors(ctx):
     st.markdown(f"### {mi('list_alt')} Valores Detallados", unsafe_allow_html=True)
     st.dataframe(
         factores_df.style.format({eq_a: "{:.3f}", eq_b: "{:.3f}"}),
-        use_container_width=True,
+        width="stretch",
     )
 
     with st.expander("ℹ️ Más sobre los 4 Factores + Elo"):
@@ -951,7 +951,7 @@ def _render_rankings_page(temporada):
                 )
 
     st.markdown("")
-    st.dataframe(rankings, use_container_width=True, hide_index=True)
+    st.dataframe(rankings, width="stretch", hide_index=True)
 
 
 def _render_historial_page(temporada):
@@ -1036,7 +1036,7 @@ def _render_historial_page(temporada):
     cols = [c for c in cols if c in df_show.columns]
     st.dataframe(
         df_show[cols].sort_values("fecha_prediccion", ascending=False),
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
 
