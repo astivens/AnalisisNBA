@@ -41,6 +41,8 @@ El despliegue está preparado para usar **PostgreSQL** en Railway. Las tablas se
 
 Opcionales: `STREAMLIT_SERVER_ADDRESS=0.0.0.0`, timeouts de API NBA, cache, equipos por defecto (ver `.env.example`).
 
+**Importante**: No definas `STREAMLIT_SERVER_PORT` ni `PORT` manualmente en Railway; Railway inyecta `PORT` automáticamente y el comando de arranque lo usa.
+
 ## Archivos Ignorados (.railwayignore)
 - Archivos de desarrollo (.venv, node_modules, etc.)
 - Archivos de configuración local (.env, .gitignore)
