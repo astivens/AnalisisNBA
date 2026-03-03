@@ -24,11 +24,9 @@ El despliegue está preparado para usar **PostgreSQL** en Railway. Las tablas se
 - Los datos se pierden entre reinicios salvo que configures un **Railway Volume** para `data/`.
 
 ## Health Check
-- **Comando**: Verifica el endpoint de salud de Streamlit usando el puerto dinámico `$PORT`
-- **Intervalo**: 30 segundos
-- **Timeout**: 10 segundos
-- **Reintentos**: 3
-- **Tiempo inicial**: 10 segundos
+- **Path**: `/_stcore/health` (endpoint de Streamlit cuando está listo)
+- **Timeout**: 300 segundos (Streamlit puede tardar en arrancar)
+- Railway espera HTTP 200 antes de enrutar tráfico al dominio
 
 ## Restart Policy
 - **Tipo**: On failure
@@ -42,6 +40,8 @@ El despliegue está preparado para usar **PostgreSQL** en Railway. Las tablas se
 Opcionales: `STREAMLIT_SERVER_ADDRESS=0.0.0.0`, timeouts de API NBA, cache, equipos por defecto (ver `.env.example`).
 
 **Importante**: No definas `STREAMLIT_SERVER_PORT` ni `PORT` manualmente en Railway; Railway inyecta `PORT` automáticamente y el comando de arranque lo usa.
+
+**Dominio**: Al generar dominio, usa el puerto por defecto o "Use PORT". Si Railway pide un puerto fijo, usa el valor de `PORT` que aparece en Variables (p. ej. 8080).
 
 ## Archivos Ignorados (.railwayignore)
 - Archivos de desarrollo (.venv, node_modules, etc.)

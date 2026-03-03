@@ -7,8 +7,7 @@ buildCommand = "pip install -r requirements.txt"
 startCommand = "sh -c 'streamlit run app.py --server.port=$PORT --server.address=0.0.0.0'"
 restartPolicyType = "on_failure"
 restartPolicyMaxRetries = 10
-healthCheckCommand = "python -c \"import os, requests; port=os.environ.get('PORT','8501'); requests.get(f'http://localhost:{port}/_stcore/health')\""
-healthCheckInterval = 30
-healthCheckTimeout = 10
-healthCheckRetries = 3
-healthCheckStartPeriod = 10
+# Railway usa healthcheckPath para verificar que la app responde antes de enrutar tráfico
+# Streamlit expone /_stcore/health cuando está listo; timeout alto porque Streamlit tarda en arrancar
+healthcheckPath = "/_stcore/health"
+healthcheckTimeout = 300
