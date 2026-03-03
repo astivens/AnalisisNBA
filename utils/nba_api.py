@@ -33,7 +33,7 @@ except ImportError:
 def obtener_datos_nba(temporada='2023-24', usar_persistencia=True):
     """
     Obtiene y procesa las estadísticas avanzadas desde la API de NBA.
-    Intenta primero con requests directo, y si falla, usa la librería nba_api como alternativa.
+    Si usar_persistencia=True, intenta primero desde BD (rápido) y solo llama API si está vacía.
     
     Args:
         temporada (str): Temporada a obtener en formato "YYYY-YY"
@@ -41,7 +41,17 @@ def obtener_datos_nba(temporada='2023-24', usar_persistencia=True):
     Returns:
         pd.DataFrame: DataFrame con los datos de los equipos procesados
     """
-    
+    # Priorizar BD si hay datos guardados (carga mucho más rápida)
+    if usar_persistencia:
+        try:
+            from utils.database import get_db_manager
+            db = get_db_manager()
+            df_cached = db.cargar_equipos(temporada)
+            if not df_cached.empty:
+                return df_cached
+        except Exception:
+            pass
+
     # Método 1: Intentar con requests directo
     session = requests.Session()
     retry_strategy = Retry(

@@ -540,8 +540,6 @@ _MESES = [
 
 def _render_todays_games_page(temporada):
     """Render today's NBA games as enriched cards in the main area."""
-    _start_auto_sync_worker()
-    _sync_historial_predicciones_hoy(temporada)
     if "partido_seleccionado" in st.session_state:
         _render_game_detail(temporada)
         return
@@ -556,9 +554,10 @@ def _render_todays_games_page(temporada):
     st.caption(fecha_fmt)
 
     try:
-        hoy_str = hoy.strftime("%Y-%m-%d")
-        sb = scoreboardv3.ScoreboardV3(game_date=hoy_str)
-        juegos = sb.get_dict().get("scoreboard", {}).get("games", [])
+        with st.spinner("Cargando partidos..."):
+            hoy_str = hoy.strftime("%Y-%m-%d")
+            sb = scoreboardv3.ScoreboardV3(game_date=hoy_str)
+            juegos = sb.get_dict().get("scoreboard", {}).get("games", [])
 
         if not juegos:
             st.info("No hay partidos programados para hoy.")
@@ -905,7 +904,8 @@ def _render_tab_prediction(ctx):
 
 def _render_rankings_page(temporada):
     """Standalone Elo Rankings page with Top 3 podium."""
-    df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
+    with st.spinner("Cargando datos..."):
+        df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
     if df_nba_raw.empty:
         st.error("No se pudieron cargar los datos.")
         st.stop()
@@ -956,11 +956,10 @@ def _render_rankings_page(temporada):
 
 def _render_historial_page(temporada):
     """Historial de predicciones (partidos reales) y % de acierto en el tiempo."""
-    _start_auto_sync_worker()
-    _sync_historial_predicciones_hoy(temporada)
     from utils.database import get_db_manager
-    db = get_db_manager()
-    df = db.cargar_predicciones_partidos(temporada)
+    with st.spinner("Cargando historial..."):
+        db = get_db_manager()
+        df = db.cargar_predicciones_partidos(temporada)
 
     st.markdown(
         f"## {mi('history')} Historial de Predicciones — {temporada}",
@@ -1047,7 +1046,8 @@ def _render_historial_page(temporada):
 
 def _render_main(temporada):
     """Load data, show team selectors with record, and render tabs."""
-    df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
+    with st.spinner("Cargando datos..."):
+        df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
     if df_nba_raw.empty:
         st.error("No se pudieron cargar los datos.")
         st.stop()
@@ -1122,10 +1122,14 @@ def main():
     """Application entry point: sidebar navigation routes to the active view."""
     temporada, vista = render_sidebar()
     _start_auto_sync_worker()
-    try:
-        _sync_historial_predicciones_hoy(temporada)
-    except Exception as e:
-        pass  # No bloquear la app si falla el sync en background
+    # Sync en background para no bloquear la carga inicial
+    def _sync_background():
+        try:
+            _sync_historial_predicciones_hoy(temporada)
+        except Exception:
+            pass
+    t = threading.Thread(target=_sync_background, daemon=True)
+    t.start()
 
     try:
         if vista == "comparacion":
