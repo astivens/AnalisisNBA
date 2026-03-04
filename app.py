@@ -8,6 +8,11 @@ from datetime import datetime
 import threading
 import time
 
+try:
+    from streamlit_autorefresh import st_autorefresh
+except ImportError:
+    st_autorefresh = None
+
 from nba_api.stats.endpoints import boxscoretraditionalv2, scoreboardv3
 from nba_api.stats.static import teams as nba_teams
 
@@ -667,7 +672,7 @@ def _render_game_detail(temporada):
 
             db.upsert_prediccion_partido(payload)
         except Exception as e:
-            st.caption(
+            st.error(
                 f"No se pudo guardar el historial de predicción: {type(e).__name__}: {e}"
             )
 
@@ -700,6 +705,9 @@ def _render_todays_games_page(temporada):
     if "partido_seleccionado" in st.session_state:
         _render_game_detail(temporada)
         return
+
+    if st_autorefresh:
+        st_autorefresh(interval=30000, limit=None, key="partidos_refresh")
 
     hoy = datetime.now()
     fecha_fmt = (
@@ -1325,6 +1333,14 @@ def _render_main(temporada):
 
 def main():
     """Application entry point: sidebar navigation routes to the active view."""
+    import os
+
+    db_url = os.getenv("DATABASE_URL", "")
+    if db_url:
+        st.sidebar.success(f"✅ PostgreSQL conectada")
+    else:
+        st.sidebar.warning("⚠️ Sin DATABASE_URL - usando SQLite")
+
     temporada, vista = render_sidebar()
     _start_auto_sync_worker()
 
