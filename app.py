@@ -119,7 +119,7 @@ def invalidate_cache(key):
 
 def invalidate_all_caches():
     """Invalida todos los cachés de la aplicación."""
-    keys_to_remove = [k for k in st.session_state.keys() if k.startswith("cache_")]
+    keys_to_remove = [k for k in list(st.session_state.keys()) if k.startswith("cache_")]
     for k in keys_to_remove:
         del st.session_state[k]
 
@@ -1343,16 +1343,6 @@ def main():
 
     temporada, vista = render_sidebar()
     _start_auto_sync_worker()
-
-    # Sync en background para no bloquear la carga inicial
-    def _sync_background():
-        try:
-            _sync_historial_predicciones_hoy(temporada)
-        except Exception:
-            pass
-
-    t = threading.Thread(target=_sync_background, daemon=True)
-    t.start()
 
     try:
         if vista == "comparacion":

@@ -527,6 +527,8 @@ class DatabaseManager:
     def upsert_prediccion_partido(self, data: Dict):
         """
         Inserta o actualiza una predicción asociada a un partido (por GAME_ID).
+        En actualización, no sobrescribe puntos/ganador_real/acerto con NULL:
+        así se preservan los resultados reales ya guardados.
 
         data esperado (claves opcionales):
           - GAME_ID, temporada, GAME_DATE, HOME_TEAM, VISITOR_TEAM, HOME_SCORE, VISITOR_SCORE
@@ -542,19 +544,25 @@ class DatabaseManager:
 
         cursor.execute(
             """
-            INSERT OR REPLACE INTO predicciones_partidos (
+            INSERT INTO predicciones_partidos (
                 game_id, temporada, game_date, equipo_local, equipo_visitante,
                 puntos_local, puntos_visitante,
                 predicho_ganador, prob_predicha, ganador_real, acerto,
                 fecha_prediccion, fecha_actualizacion
             )
-            VALUES (
-                ?, ?, ?, ?, ?,
-                ?, ?,
-                ?, ?, ?, ?,
-                COALESCE((SELECT fecha_prediccion FROM predicciones_partidos WHERE game_id = ?), CURRENT_TIMESTAMP),
-                CURRENT_TIMESTAMP
-            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            ON CONFLICT(game_id) DO UPDATE SET
+                temporada = excluded.temporada,
+                game_date = excluded.game_date,
+                equipo_local = excluded.equipo_local,
+                equipo_visitante = excluded.equipo_visitante,
+                puntos_local = COALESCE(excluded.puntos_local, predicciones_partidos.puntos_local),
+                puntos_visitante = COALESCE(excluded.puntos_visitante, predicciones_partidos.puntos_visitante),
+                predicho_ganador = excluded.predicho_ganador,
+                prob_predicha = excluded.prob_predicha,
+                ganador_real = COALESCE(excluded.ganador_real, predicciones_partidos.ganador_real),
+                acerto = COALESCE(excluded.acerto, predicciones_partidos.acerto),
+                fecha_actualizacion = CURRENT_TIMESTAMP
         """,
             (
                 game_id,
@@ -572,7 +580,6 @@ class DatabaseManager:
                 if data.get("ganador_real") is not None
                 else None,
                 int(data.get("acerto")) if data.get("acerto") is not None else None,
-                game_id,
             ),
         )
 
