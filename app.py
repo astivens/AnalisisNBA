@@ -440,16 +440,43 @@ def _sync_historial_predicciones_hoy(temporada):
 def _start_auto_sync_worker():
     """
     Worker en background (una vez por proceso) que sincroniza el historial cada N segundos.
-    Nota: Streamlit ejecuta el script por sesión; este worker mantiene el historial actualizado
-    mientras el proceso está vivo.
+    - Partidos de hoy: predicciones y resultados en vivo
+    - Pendientes: predicciones de días anteriores sin resultado (scoreboard por fecha)
+    - Datos derivados: equipos, partidos, Elo y 4 factores vía DataUpdater (BD + ficheros)
+    Todo corre automáticamente aunque nadie visite la app.
     """
     stop_flag = {"stop": False}
+    iter_count = [0]
 
     def _loop():
+        from utils.data_updater import DataUpdater
+
+        updater = DataUpdater()
+        first_run = True
+
         while not stop_flag["stop"]:
             try:
                 temporada_actual = obtener_temporada_actual()
                 _sync_historial_predicciones_hoy(temporada_actual)
+                iter_count[0] += 1
+
+                # Primera vez: sincroniza todo lo necesario (incluye Elo y 4 factores)
+                if first_run:
+                    try:
+                        updater.actualizar_solo_necesario(temporada_actual, forzar=True)
+                    except Exception:
+                        pass
+                    first_run = False
+                # Cada ~4 minutos: refresca datos derivados si hace falta (según TTL interno)
+                elif iter_count[0] % 12 == 0:
+                    try:
+                        updater.actualizar_solo_necesario(temporada_actual, forzar=False)
+                    except Exception:
+                        pass
+
+                # Cada ~2 minutos: completa predicciones antiguas sin resultado real
+                if iter_count[0] % 6 == 0:
+                    _sync_historial_pendiente(temporada_actual)
             except Exception:
                 pass
             time.sleep(_AUTO_SYNC_INTERVAL_SEC)
@@ -1144,9 +1171,93 @@ def _render_rankings_page(temporada):
     st.dataframe(rankings, width="stretch", hide_index=True)
 
 
+def _sync_historial_pendiente(temporada):
+    """
+    Actualiza en BD las predicciones sin resultado real usando el scoreboard por fecha.
+    Esto cubre partidos de días anteriores aunque la app no estuviera abierta entonces.
+    """
+    from utils.database import get_db_manager
+
+    db = get_db_manager()
+    df = db.cargar_predicciones_partidos(temporada)
+
+    if df.empty or "GAME_ID" not in df.columns:
+        return
+
+    df["GAME_DATE"] = pd.to_datetime(df["GAME_DATE"], errors="coerce")
+
+    pendientes = df[
+        df["ganador_real"].isna()
+        & df["GAME_DATE"].notna()
+        & df["GAME_ID"].notna()
+    ]
+    if pendientes.empty:
+        return
+
+    juegos_por_fecha = {}
+    for fecha, group in pendientes.groupby(pendientes["GAME_DATE"].dt.date):
+        fecha_str = fecha.strftime("%Y-%m-%d")
+        try:
+            sb = scoreboardv3.ScoreboardV3(game_date=fecha_str)
+            juegos_por_fecha[fecha] = sb.get_dict().get("scoreboard", {}).get(
+                "games", []
+            )
+        except Exception:
+            continue
+
+    for idx, row in pendientes.iterrows():
+        game_id = str(row["GAME_ID"])
+        fecha = row["GAME_DATE"].date()
+        juegos = juegos_por_fecha.get(fecha, [])
+        if not juegos:
+            continue
+
+        for juego in juegos:
+            if str(juego.get("gameId")) != game_id:
+                continue
+            if juego.get("gameStatus") != 3:
+                break
+
+            home = juego.get("homeTeam", {}) or {}
+            away = juego.get("awayTeam", {}) or {}
+            hs = home.get("score")
+            vs = away.get("score")
+            if hs is None or vs is None:
+                break
+
+            home_name = row.get("HOME_TEAM")
+            away_name = row.get("VISITOR_TEAM")
+            ganador_real = home_name if int(hs) > int(vs) else away_name
+            acerto = 1 if ganador_real == row.get("predicho_ganador") else 0
+
+            payload = {
+                "GAME_ID": game_id,
+                "temporada": temporada,
+                "GAME_DATE": row["GAME_DATE"].strftime("%Y-%m-%d"),
+                "HOME_TEAM": home_name,
+                "VISITOR_TEAM": away_name,
+                "HOME_SCORE": int(hs),
+                "VISITOR_SCORE": int(vs),
+                "ganador_real": ganador_real,
+                "acerto": acerto,
+                "predicho_ganador": row.get("predicho_ganador"),
+                "prob_predicha": row.get("prob_predicha"),
+            }
+
+            try:
+                db.upsert_prediccion_partido(payload)
+            except Exception:
+                pass
+
+            break
+
+
 def _render_historial_page(temporada):
     """Historial de predicciones (partidos reales) y % de acierto en el tiempo."""
     from utils.database import get_db_manager
+
+    # Antes de mostrar, intentar completar resultados faltantes (ganador_real/acerto)
+    _sync_historial_pendiente(temporada)
 
     placeholder = st.empty()
     with placeholder.container():
