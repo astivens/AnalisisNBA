@@ -1,4 +1,3 @@
 # Procfile para Railway
-# sh -c asegura que $PORT se expanda correctamente
-web: sh -c 'streamlit run app.py --server.port=$PORT --server.address=0.0.0.0'
-
+# Inicializa el sistema antes de arrancar Streamlit
+web: bash init.sh && sh -c 'streamlit run app.py --server.port=$PORT --server.address=0.0.0.0'
