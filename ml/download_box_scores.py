@@ -35,50 +35,52 @@ def obtener_game_ids_temporada(temporada: str, db_manager=None) -> list:
 
 def obtener_box_score_completo(game_id: str) -> dict:
     """
-    Obtiene el box score completo de un partido.
-    Incluye stats de equipo y jugadores.
+    Obtiene el box score completo de un partido usando V3.
     """
     try:
-        from nba_api.stats.endpoints import boxscoretraditionalv2
+        from nba_api.stats.endpoints import boxscoretraditionalv3
     except ImportError:
         return {}
 
     try:
-        bs = boxscoretraditionalv2.BoxScoreTraditionalV2(game_id=game_id)
+        bs = boxscoretraditionalv3.BoxScoreTraditionalV3(game_id=game_id)
         data = bs.get_dict()
+        game_data = data.get("boxScoreTraditional", {})
 
-        team_stats = data.get("teamStats", [])
-        player_stats = data.get("playerStats", [])
+        home = game_data.get("homeTeam", {})
+        away = game_data.get("awayTeam", {})
 
         result = {
             "game_id": game_id,
             "teams": {},
-            "players": player_stats,
         }
 
-        for team in team_stats:
-            team_name = team.get("teamName", "") or team.get("teamCity", "")
-            if team_name:
+        for side, team_data in [("home", home), ("away", away)]:
+            if team_data:
+                stats = team_data.get("statistics", {})
+                team_name = (
+                    f"{team_data.get('teamCity', '')} {team_data.get('teamName', '')}"
+                )
                 result["teams"][team_name] = {
-                    "pts": team.get("pts", 0),
-                    "fgm": team.get("fgm", 0),
-                    "fga": team.get("fga", 0),
-                    "fg_pct": team.get("fg_pct", 0),
-                    "fg3m": team.get("fg3m", 0),
-                    "fg3a": team.get("fg3a", 0),
-                    "fg3_pct": team.get("fg3_pct", 0),
-                    "ftm": team.get("ftm", 0),
-                    "fta": team.get("fta", 0),
-                    "ft_pct": team.get("ft_pct", 0),
-                    "oreb": team.get("oreb", 0),
-                    "dreb": team.get("dreb", 0),
-                    "reb": team.get("reb", 0),
-                    "ast": team.get("ast", 0),
-                    "tov": team.get("tov", 0),
-                    "stl": team.get("stl", 0),
-                    "blk": team.get("blk", 0),
-                    "pf": team.get("pf", 0),
-                    "plus_minus": team.get("plus_minus", 0),
+                    "pts": stats.get("points", 0),
+                    "fgm": stats.get("fieldGoalsMade", 0),
+                    "fga": stats.get("fieldGoalsAttempted", 0),
+                    "fg_pct": stats.get("fieldGoalsPercentage", 0),
+                    "fg3m": stats.get("threePointersMade", 0),
+                    "fg3a": stats.get("threePointersAttempted", 0),
+                    "fg3_pct": stats.get("threePointersPercentage", 0),
+                    "ftm": stats.get("freeThrowsMade", 0),
+                    "fta": stats.get("freeThrowsAttempted", 0),
+                    "ft_pct": stats.get("freeThrowsPercentage", 0),
+                    "oreb": stats.get("reboundsOffensive", 0),
+                    "dreb": stats.get("reboundsDefensive", 0),
+                    "reb": stats.get("reboundsTotal", 0),
+                    "ast": stats.get("assists", 0),
+                    "tov": stats.get("turnovers", 0),
+                    "stl": stats.get("steals", 0),
+                    "blk": stats.get("blocks", 0),
+                    "pf": stats.get("foulsPersonal", 0),
+                    "plus_minus": stats.get("plusMinusPoints", 0),
                 }
 
         return result
