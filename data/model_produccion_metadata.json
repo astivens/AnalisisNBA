@@ -1,5 +1,5 @@
 {
-  "fecha_entrenamiento": "2026-04-01T14:33:18.476053",
+  "fecha_entrenamiento": "2026-04-01T17:58:07.792897",
   "tipo_modelo": "logistica",
   "features": [
     "elo_diff",

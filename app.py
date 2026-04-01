@@ -180,7 +180,120 @@ def _get_elo_rating(datos):
     return 1500
 
 
-def _build_match_context(datos_a, datos_b, equipo_a, equipo_b, df_nba):
+@st.cache_data(ttl=3600)
+def _cargar_historial_temporada(temporada: str) -> pd.DataFrame:
+    """Carga todos los partidos de una temporada desde la BD (cacheado 1h)."""
+    try:
+        from utils.database import get_db_manager
+        db = get_db_manager()
+        df = db.cargar_partidos(temporada)
+        if df.empty:
+            return pd.DataFrame()
+        df["GAME_DATE"] = pd.to_datetime(df["GAME_DATE"], errors="coerce")
+        for col in df.columns:
+            if col not in ("GAME_ID", "GAME_DATE", "HOME_TEAM", "VISITOR_TEAM",
+                           "HOME_ABBR", "VISITOR_ABBR", "RESULT"):
+                df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
+        return df.sort_values("GAME_DATE").reset_index(drop=True)
+    except Exception:
+        return pd.DataFrame()
+
+
+_STAT_BASES = ["PTS", "FGM", "FGA", "FG3M", "FG3A", "FTM", "FTA",
+               "OREB", "DREB", "REB", "AST", "TOV", "STL", "BLK", "PF"]
+
+
+def _preparar_historial(equipo: str, df_partidos: pd.DataFrame, rol: str) -> pd.DataFrame:
+    """
+    Construye el historial de un equipo con stats normalizadas al prefijo que
+    espera _construir_features_partido: HOME_* para rol='home', VISITOR_* para 'visitor'.
+    Usa TODOS los partidos del equipo (local y visitante) para maximizar la muestra.
+    """
+    if df_partidos.empty:
+        return pd.DataFrame()
+
+    prefix = "HOME" if rol == "home" else "VISITOR"
+    frames = []
+
+    as_home = df_partidos[df_partidos.get("HOME_TEAM", pd.Series(dtype=str)) == equipo].copy() \
+        if "HOME_TEAM" in df_partidos.columns else pd.DataFrame()
+    as_visitor = df_partidos[df_partidos.get("VISITOR_TEAM", pd.Series(dtype=str)) == equipo].copy() \
+        if "VISITOR_TEAM" in df_partidos.columns else pd.DataFrame()
+
+    for src_df, src_prefix, won_mask_fn in [
+        (as_home, "HOME", lambda d: d.get("HOME_SCORE", 0) > d.get("VISITOR_SCORE", 0)),
+        (as_visitor, "VISITOR", lambda d: d.get("VISITOR_SCORE", 0) > d.get("HOME_SCORE", 0)),
+    ]:
+        if src_df.empty:
+            continue
+        row = pd.DataFrame({"GAME_DATE": src_df["GAME_DATE"].values})
+        for s in _STAT_BASES:
+            src_col = f"{src_prefix}_{s}"
+            row[f"{prefix}_{s}"] = src_df[src_col].values if src_col in src_df.columns else 0
+
+        home_score = pd.to_numeric(src_df.get("HOME_SCORE", 0), errors="coerce").fillna(0).values
+        visitor_score = pd.to_numeric(src_df.get("VISITOR_SCORE", 0), errors="coerce").fillna(0).values
+        if src_prefix == "HOME":
+            won = home_score > visitor_score
+            margin = home_score - visitor_score
+        else:
+            won = visitor_score > home_score
+            margin = visitor_score - home_score
+
+        row["RESULT"] = ["W" if w else "L" for w in won]
+        row[f"{prefix}_MARGIN"] = margin
+
+        # Derived 4-factor stats
+        fgm = row.get(f"{prefix}_FGM", 0).values
+        fga = row.get(f"{prefix}_FGA", pd.Series([1] * len(row))).values
+        fg3m = row.get(f"{prefix}_FG3M", 0).values
+        fta = row.get(f"{prefix}_FTA", 0).values
+        oreb = row.get(f"{prefix}_OREB", 0).values
+        dreb = row.get(f"{prefix}_DREB", 0).values
+        tov = row.get(f"{prefix}_TOV", 0).values
+        pts = row.get(f"{prefix}_PTS", 0).values
+        fga_safe = pd.to_numeric(fga, errors="coerce")
+        fga_safe = pd.array(fga_safe).fillna(1)
+        import numpy as np
+        fga_v = fga_safe if hasattr(fga_safe, '__len__') else [fga_safe]
+        fga_v = pd.to_numeric(row.get(f"{prefix}_FGA", pd.Series([1]*len(row))), errors="coerce").fillna(1).values
+
+        row[f"{prefix}_PETC"] = [
+            100 * (m + 0.5 * t) / a if a > 0 else 0
+            for m, t, a in zip(fgm, fg3m, fga_v)
+        ]
+        denom_tp = fga_v + 0.44 * pd.to_numeric(row.get(f"{prefix}_FTA", pd.Series([0]*len(row))), errors="coerce").fillna(0).values + tov
+        row[f"{prefix}_TP"] = [t / d if d > 0 else 0 for t, d in zip(tov, denom_tp)]
+        total_reb = oreb + dreb
+        row[f"{prefix}_PRO"] = [o / r if r > 0 else 0 for o, r in zip(oreb, total_reb)]
+        row[f"{prefix}_TTL"] = [f / a if a > 0 else 0 for f, a in zip(
+            pd.to_numeric(row.get(f"{prefix}_FTA", pd.Series([0]*len(row))), errors="coerce").fillna(0).values,
+            fga_v,
+        )]
+        oreb_pct = [o / (o + d) if (o + d) > 0 else 0.25 for o, d in zip(oreb, dreb)]
+        poss = [
+            a + 0.4 * f - 1.07 * op * (a - m) + t
+            for a, f, op, m, t in zip(fga_v, fta, oreb_pct, fgm, tov)
+        ]
+        row[f"{prefix}_OFF_RATING"] = [
+            (p / max(pos, 1)) * 100 for p, pos in zip(pts, poss)
+        ]
+        row[f"{prefix}_TS"] = [
+            100 * p / (2 * (a + 0.44 * f)) if (a + 0.44 * f) > 0 else 0
+            for p, a, f in zip(pts, fga_v, fta)
+        ]
+
+        frames.append(row)
+
+    if not frames:
+        return pd.DataFrame()
+
+    result = pd.concat(frames, ignore_index=True)
+    result["GAME_DATE"] = pd.to_datetime(result["GAME_DATE"], errors="coerce")
+    return result.sort_values("GAME_DATE").reset_index(drop=True)
+
+
+def _build_match_context(datos_a, datos_b, equipo_a, equipo_b, df_nba, temporada: str = None):
     """Compute all derived matchup data once and bundle into dict."""
     factores_a = calcular_cuatro_factores_equipo(datos_a, df_nba)
     factores_b = calcular_cuatro_factores_equipo(datos_b, df_nba)
@@ -190,11 +303,21 @@ def _build_match_context(datos_a, datos_b, equipo_a, equipo_b, df_nba):
         factores_a, factores_b, rating_elo_a, rating_elo_b
     )
 
+    historial_home = pd.DataFrame()
+    historial_visitor = pd.DataFrame()
+    if temporada:
+        df_hist = _cargar_historial_temporada(temporada)
+        if not df_hist.empty:
+            historial_home = _preparar_historial(equipo_b, df_hist, "home")
+            historial_visitor = _preparar_historial(equipo_a, df_hist, "visitor")
+
     ml_result = predecir_ml(
         home_team=equipo_b,
         visitor_team=equipo_a,
         elo_home=rating_elo_b,
         elo_visitor=rating_elo_a,
+        historial_home=historial_home,
+        historial_visitor=historial_visitor,
         rest_home=3,
         rest_visitor=3,
     )
@@ -474,7 +597,8 @@ def _sync_historial_predicciones_hoy(temporada):
                 datos_away = df_nba[df_nba["Equipo"] == away_name].iloc[0]
                 datos_home = df_nba[df_nba["Equipo"] == home_name].iloc[0]
                 ctx = _build_match_context(
-                    datos_away, datos_home, away_name, home_name, df_nba
+                    datos_away, datos_home, away_name, home_name, df_nba,
+                    temporada=temporada,
                 )
 
                 ml_info = ctx.get("ml_info", {})
@@ -694,7 +818,8 @@ def _render_game_detail(temporada):
         datos_a = df_nba[df_nba["Equipo"] == equipo_a_name].iloc[0]
         datos_b = df_nba[df_nba["Equipo"] == equipo_b_name].iloc[0]
         ctx = _build_match_context(
-            datos_a, datos_b, equipo_a_name, equipo_b_name, df_nba
+            datos_a, datos_b, equipo_a_name, equipo_b_name, df_nba,
+            temporada=temporada,
         )
 
         st.session_state[cache_key] = ctx
@@ -1824,7 +1949,7 @@ def _render_main(temporada):
 
     datos_a = df_nba[df_nba["Equipo"] == equipo_a].iloc[0]
     datos_b = df_nba[df_nba["Equipo"] == equipo_b].iloc[0]
-    ctx = _build_match_context(datos_a, datos_b, equipo_a, equipo_b, df_nba)
+    ctx = _build_match_context(datos_a, datos_b, equipo_a, equipo_b, df_nba, temporada=temporada)
 
     tab_overview, tab_analysis, tab_prediction = st.tabs(
         [

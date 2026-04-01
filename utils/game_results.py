@@ -291,6 +291,9 @@ def obtener_resultados_temporada_completa(temporada='2023-24', db_manager=None):
         df["GAME_DATE"] = pd.to_datetime(df["GAME_DATE"])
         df = df.sort_values("GAME_DATE")
 
+        _BOX_STATS = ["FGM", "FGA", "FG3M", "FG3A", "FTM", "FTA",
+                      "OREB", "DREB", "REB", "AST", "TOV", "STL", "BLK", "PF"]
+
         games = {}
         for _, row in df.iterrows():
             gid = row["GAME_ID"]
@@ -305,10 +308,14 @@ def obtener_resultados_temporada_completa(temporada='2023-24', db_manager=None):
                 games[gid]["HOME_ABBR"] = abbr
                 games[gid]["HOME_SCORE"] = pts
                 games[gid]["HOME_TEAM"] = abbr_to_name.get(abbr, abbr)
+                for s in _BOX_STATS:
+                    games[gid][f"HOME_{s}"] = row.get(s, 0)
             elif "@" in matchup:
                 games[gid]["VISITOR_ABBR"] = abbr
                 games[gid]["VISITOR_SCORE"] = pts
                 games[gid]["VISITOR_TEAM"] = abbr_to_name.get(abbr, abbr)
+                for s in _BOX_STATS:
+                    games[gid][f"VISITOR_{s}"] = row.get(s, 0)
 
         rows = [
             g for g in games.values()
