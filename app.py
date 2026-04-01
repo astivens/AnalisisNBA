@@ -24,7 +24,12 @@ from auth import (
     cleanup_expired_sessions,
 )
 
-from nba_api.stats.endpoints import boxscoretraditionalv2, scoreboardv3
+from utils.nba_cdn import (
+    get_scoreboard,
+    get_live_team_stats,
+    get_box_score_teams,
+    get_player_stats_df as get_cdn_player_stats_df,
+)
 from nba_api.stats.static import teams as nba_teams
 
 from config import (
@@ -407,9 +412,7 @@ _AUTO_SYNC_LOCK = threading.Lock()
 
 def _listar_partidos_hoy():
     """Retorna lista de juegos del scoreboard de hoy (puede ser vacía)."""
-    hoy_str = datetime.now().strftime("%Y-%m-%d")
-    sb = scoreboardv3.ScoreboardV3(game_date=hoy_str)
-    return sb.get_dict().get("scoreboard", {}).get("games", [])
+    return get_scoreboard().get("scoreboard", {}).get("games", [])
 
 
 def _sync_historial_predicciones_hoy(temporada):
@@ -580,8 +583,11 @@ def _render_boxscore_tab(game_id):
     """Box score content for the Estadísticas tab."""
     with st.spinner("Cargando estadísticas en vivo..."):
         try:
-            box = boxscoretraditionalv2.BoxScoreTraditionalV2(game_id=game_id)
-            stats = box.get_data_frames()[0]
+            stats = get_cdn_player_stats_df(game_id)
+
+            if stats.empty:
+                st.error("Estadísticas no disponibles aún para este partido.")
+                return
 
             columnas = [
                 "PLAYER_NAME",
@@ -594,7 +600,7 @@ def _render_boxscore_tab(game_id):
                 "BLK",
                 "FG_PCT",
             ]
-            stats_f = stats[columnas].dropna(subset=["MIN"])
+            stats_f = stats[columnas].copy()
             equipos = stats_f["TEAM_ABBREVIATION"].unique()
 
             col_config = {
@@ -633,9 +639,7 @@ def _render_boxscore_tab(game_id):
 def _obtener_partido_hoy_por_id(game_id):
     """Devuelve el diccionario del partido de hoy para game_id, o None si no está o no es final."""
     try:
-        hoy_str = datetime.now().strftime("%Y-%m-%d")
-        sb = scoreboardv3.ScoreboardV3(game_date=hoy_str)
-        juegos = sb.get_dict().get("scoreboard", {}).get("games", [])
+        juegos = get_scoreboard().get("scoreboard", {}).get("games", [])
         for j in juegos:
             if str(j.get("gameId")) == str(game_id):
                 return j
@@ -839,9 +843,7 @@ def _render_todays_games_page(temporada):
         with placeholder.container():
             render_loading_skeleton("Cargando partidos del día...")
         with st.spinner("Cargando partidos del día..."):
-            hoy_str = hoy.strftime("%Y-%m-%d")
-            sb = scoreboardv3.ScoreboardV3(game_date=hoy_str)
-            juegos = sb.get_dict().get("scoreboard", {}).get("games", [])
+            juegos = get_scoreboard().get("scoreboard", {}).get("games", [])
         placeholder.empty()
 
         if not juegos:
@@ -1251,23 +1253,41 @@ def _render_tab_prediction(ctx):
     # ──────────────────────────────────────────────
     st.markdown("---")
     st.markdown("### 📺 Predicción en Vivo")
-    st.caption(
-        "Ingresa el marcador actual para obtener una predicción actualizada durante el partido"
-    )
+
+    # Intentar cargar datos en vivo del partido seleccionado
+    _live_game_id = st.session_state.get("partido_seleccionado")
+    _live_data = None
+    if _live_game_id:
+        try:
+            _live_data = get_live_team_stats(str(_live_game_id))
+        except Exception:
+            pass
+
+    _live_active = _live_data is not None
+    if _live_active:
+        st.caption("Datos cargados automáticamente del partido en curso. Puedes ajustarlos manualmente.")
+    else:
+        st.caption("Ingresa el marcador actual para obtener una predicción actualizada durante el partido")
+
+    _q_default    = max(0, min(3, (_live_data["period"] if _live_active else 1) - 1))
+    _home_default  = int(_live_data["home"]["score"])    if _live_active else 0
+    _visit_default = int(_live_data["visitor"]["score"]) if _live_active else 0
+    _fg_h_default  = round(float(_live_data["home"]["fg_pct"]),    2) if _live_active else 0.47
+    _fg_v_default  = round(float(_live_data["visitor"]["fg_pct"]), 2) if _live_active else 0.47
 
     col_inputs = st.columns([1, 1, 1, 1, 1])
     with col_inputs[0]:
         quarter_sel = st.selectbox(
             "Quarter",
             [1, 2, 3, 4],
-            index=0,
+            index=_q_default,
             help="Selecciona el quarter actual del partido",
         )
     with col_inputs[1]:
         home_live_score = st.number_input(
             f"{eq_b}",
             min_value=0,
-            value=0,
+            value=_home_default,
             key="live_home",
             help=f"Puntos actuales de {eq_b} (local)",
         )
@@ -1275,7 +1295,7 @@ def _render_tab_prediction(ctx):
         visitor_live_score = st.number_input(
             f"{eq_a}",
             min_value=0,
-            value=0,
+            value=_visit_default,
             key="live_away",
             help=f"Puntos actuales de {eq_a} (visitante)",
         )
@@ -1284,7 +1304,7 @@ def _render_tab_prediction(ctx):
             "FG% Local",
             min_value=0.0,
             max_value=1.0,
-            value=0.47,
+            value=_fg_h_default,
             step=0.01,
             key="live_fg_h",
             help=f"Porcentaje de tiros de campo de {eq_b}",
@@ -1294,7 +1314,7 @@ def _render_tab_prediction(ctx):
             "FG% Visit.",
             min_value=0.0,
             max_value=1.0,
-            value=0.47,
+            value=_fg_v_default,
             step=0.01,
             key="live_fg_v",
             help=f"Porcentaje de tiros de campo de {eq_a}",
@@ -1585,9 +1605,11 @@ def _sync_historial_pendiente(temporada):
     for fecha, group in pendientes.groupby(pendientes["GAME_DATE"].dt.date):
         fecha_str = fecha.strftime("%Y-%m-%d")
         try:
-            sb = scoreboardv3.ScoreboardV3(game_date=fecha_str)
+            # get_scoreboard solo sirve para hoy; para fechas pasadas
+            # retorna lista vacía — los resultados ya están en la BD.
+            data = get_scoreboard(fecha_str)
             juegos_por_fecha[fecha] = (
-                sb.get_dict().get("scoreboard", {}).get("games", [])
+                data.get("scoreboard", {}).get("games", [])
             )
         except Exception:
             continue

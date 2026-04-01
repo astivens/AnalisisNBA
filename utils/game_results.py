@@ -343,13 +343,9 @@ def obtener_partidos_hoy_finalizados():
     Returns:
         pd.DataFrame con partidos finalizados de hoy, o vacío si no hay o falla.
     """
-    if not NBA_API_AVAILABLE:
-        return pd.DataFrame()
-
     try:
-        hoy_str = datetime.now().strftime("%Y-%m-%d")
-        sb = scoreboardv3.ScoreboardV3(game_date=hoy_str)
-        data = sb.get_dict()
+        from utils.nba_cdn import get_scoreboard
+        data = get_scoreboard()
         games = data.get("scoreboard", {}).get("games", [])
 
         rows = []

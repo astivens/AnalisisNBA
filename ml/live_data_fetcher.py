@@ -26,17 +26,12 @@ def obtener_partidos_en_vivo(game_date: str = None) -> List[Dict]:
     Returns:
         Lista de dicts con info de cada partido.
     """
-    try:
-        from nba_api.stats.endpoints import scoreboardv3
-    except ImportError:
-        return []
-
     if game_date is None:
         game_date = datetime.now().strftime("%Y-%m-%d")
 
     try:
-        sb = scoreboardv3.ScoreboardV3(game_date=game_date)
-        data = sb.get_dict()
+        from utils.nba_cdn import get_scoreboard
+        data = get_scoreboard(game_date)
         games = data.get("scoreboard", {}).get("games", [])
 
         result = []
@@ -80,57 +75,8 @@ def obtener_box_score_en_vivo(game_id: str) -> Optional[Dict]:
         dict con stats del partido o None si falla.
     """
     try:
-        from nba_api.stats.endpoints import boxscoretraditionalv2
-    except ImportError:
-        return None
-
-    try:
-        bs = boxscoretraditionalv2.BoxScoreTraditionalV2(game_id=game_id)
-        data = bs.get_dict()
-
-        player_stats = data.get("playerStats", [])
-        team_stats = data.get("teamStats", [])
-
-        home_stats = None
-        visitor_stats = None
-
-        for team in team_stats:
-            if team.get("teamName") or team.get("teamCity"):
-                stats = {
-                    "team_name": team.get("teamName", ""),
-                    "team_city": team.get("teamCity", ""),
-                    "pts": team.get("pts", 0),
-                    "fgm": team.get("fgm", 0),
-                    "fga": team.get("fga", 0),
-                    "fg_pct": team.get("fg_pct", 0),
-                    "fg3m": team.get("fg3m", 0),
-                    "fg3a": team.get("fg3a", 0),
-                    "fg3_pct": team.get("fg3_pct", 0),
-                    "ftm": team.get("ftm", 0),
-                    "fta": team.get("fta", 0),
-                    "ft_pct": team.get("ft_pct", 0),
-                    "oreb": team.get("oreb", 0),
-                    "dreb": team.get("dreb", 0),
-                    "reb": team.get("reb", 0),
-                    "ast": team.get("ast", 0),
-                    "tov": team.get("tov", 0),
-                    "stl": team.get("stl", 0),
-                    "blk": team.get("blk", 0),
-                    "pf": team.get("pf", 0),
-                    "plus_minus": team.get("plus_minus", 0),
-                }
-                if team.get("HOME_TEAM_FLAG") == 1 or team.get("HOME_TEAM_FLAG") == "1":
-                    home_stats = stats
-                else:
-                    visitor_stats = stats
-
-        return {
-            "game_id": game_id,
-            "home": home_stats,
-            "visitor": visitor_stats,
-            "timestamp": datetime.now().isoformat(),
-        }
-
+        from utils.nba_cdn import get_box_score_teams
+        return get_box_score_teams(game_id)
     except Exception as e:
         print(f"Error obteniendo box score {game_id}: {e}")
         return None
