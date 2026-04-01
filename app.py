@@ -1148,7 +1148,7 @@ def _render_tab_prediction(ctx):
     # ──────────────────────────────────────────────
     # SECCIÓN 1: Predicción Pre-Partido
     # ──────────────────────────────────────────────
-    st.markdown(f"## {mi('psychology')} Predicción — {modelo_label}")
+    st.markdown(f"## {mi('psychology')} Predicción — {modelo_label}", unsafe_allow_html=True)
     if modelo_tipo != "baseline_6040":
         st.caption("7,128 partidos · 104 features · 67% accuracy")
 
