@@ -1284,67 +1284,71 @@ def _render_tab_prediction(ctx):
 
     # Si el partido no está en curso _live_data es None (CDN devuelve 403 en pre-game)
     _live_active = _live_data is not None and _live_data.get("period", 0) > 0
-    if _live_active:
-        st.caption("Datos cargados automáticamente del partido en curso. Puedes ajustarlos manualmente.")
-    else:
-        st.caption("El partido no ha comenzado o no está en vivo. Puedes ingresar datos manualmente.")
-
-    _q_default    = max(0, min(3, (_live_data["period"] if _live_active else 1) - 1))
-    _home_default  = int(_live_data["home"]["score"])    if _live_active else 0
-    _visit_default = int(_live_data["visitor"]["score"]) if _live_active else 0
-    _fg_h_default  = round(float(_live_data["home"]["fg_pct"]),    2) if _live_active else 0.47
-    _fg_v_default  = round(float(_live_data["visitor"]["fg_pct"]), 2) if _live_active else 0.47
-
-    col_inputs = st.columns([1, 1, 1, 1, 1])
-    with col_inputs[0]:
-        quarter_sel = st.selectbox(
-            "Quarter",
-            [1, 2, 3, 4],
-            index=_q_default,
-            help="Selecciona el quarter actual del partido",
-        )
-    with col_inputs[1]:
-        home_live_score = st.number_input(
-            f"{eq_b}",
-            min_value=0,
-            value=_home_default,
-            key="live_home",
-            help=f"Puntos actuales de {eq_b} (local)",
-        )
-    with col_inputs[2]:
-        visitor_live_score = st.number_input(
-            f"{eq_a}",
-            min_value=0,
-            value=_visit_default,
-            key="live_away",
-            help=f"Puntos actuales de {eq_a} (visitante)",
-        )
-    with col_inputs[3]:
-        live_fg_home = st.number_input(
-            "FG% Local",
-            min_value=0.0,
-            max_value=1.0,
-            value=_fg_h_default,
-            step=0.01,
-            key="live_fg_h",
-            help=f"Porcentaje de tiros de campo de {eq_b}",
-        )
-    with col_inputs[4]:
-        live_fg_visitor = st.number_input(
-            "FG% Visit.",
-            min_value=0.0,
-            max_value=1.0,
-            value=_fg_v_default,
-            step=0.01,
-            key="live_fg_v",
-            help=f"Porcentaje de tiros de campo de {eq_a}",
-        )
 
     live_result = None
     live_prob_a = prob_a_pct / 100
     live_prob_b = prob_b_pct / 100
+    quarter_sel = 1
+    home_live_score = 0
+    visitor_live_score = 0
 
-    if quarter_sel <= 3 and (home_live_score > 0 or visitor_live_score > 0):
+    if not _live_active:
+        st.info("El partido aún no está en curso. La sección se activará automáticamente cuando empiece.")
+    else:
+        st.caption("Datos cargados automáticamente del partido en curso. Puedes ajustarlos manualmente.")
+
+        _q_default    = max(0, min(3, _live_data["period"] - 1))
+        _home_default  = int(_live_data["home"]["score"])
+        _visit_default = int(_live_data["visitor"]["score"])
+        _fg_h_default  = round(float(_live_data["home"]["fg_pct"]),    2)
+        _fg_v_default  = round(float(_live_data["visitor"]["fg_pct"]), 2)
+
+        col_inputs = st.columns([1, 1, 1, 1, 1])
+        with col_inputs[0]:
+            quarter_sel = st.selectbox(
+                "Quarter",
+                [1, 2, 3, 4],
+                index=_q_default,
+                help="Selecciona el quarter actual del partido",
+            )
+        with col_inputs[1]:
+            home_live_score = st.number_input(
+                f"{eq_b}",
+                min_value=0,
+                value=_home_default,
+                key="live_home",
+                help=f"Puntos actuales de {eq_b} (local)",
+            )
+        with col_inputs[2]:
+            visitor_live_score = st.number_input(
+                f"{eq_a}",
+                min_value=0,
+                value=_visit_default,
+                key="live_away",
+                help=f"Puntos actuales de {eq_a} (visitante)",
+            )
+        with col_inputs[3]:
+            live_fg_home = st.number_input(
+                "FG% Local",
+                min_value=0.0,
+                max_value=1.0,
+                value=_fg_h_default,
+                step=0.01,
+                key="live_fg_h",
+                help=f"Porcentaje de tiros de campo de {eq_b}",
+            )
+        with col_inputs[4]:
+            live_fg_visitor = st.number_input(
+                "FG% Visit.",
+                min_value=0.0,
+                max_value=1.0,
+                value=_fg_v_default,
+                step=0.01,
+                key="live_fg_v",
+                help=f"Porcentaje de tiros de campo de {eq_a}",
+            )
+
+    if _live_active and quarter_sel <= 3 and (home_live_score > 0 or visitor_live_score > 0):
         token = st.session_state.get("auth_token", "")
         rate = check_rate_limit(token)
         if not rate["allowed"]:
