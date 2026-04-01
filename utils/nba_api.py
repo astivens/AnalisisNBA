@@ -29,6 +29,107 @@ except ImportError:
     NBA_API_AVAILABLE = False
 
 
+def _calcular_stats_desde_partidos(temporada: str) -> pd.DataFrame:
+    """
+    Calcula estadísticas agregadas de equipos a partir de los partidos
+    almacenados en la BD. Se usa como fallback cuando stats.nba.com
+    no es accesible (p. ej. Railway bloquea IPs cloud).
+
+    Devuelve un DataFrame con las mismas columnas que leaguedashteamstats:
+    TEAM_NAME, GP, W, L, W_PCT, FGM, FGA, FG3M, FG3A, FTM, FTA,
+    OREB, DREB, AST, TOV, FG3_PCT, PACE, E_OFF_RATING, E_DEF_RATING, OPP_OREB
+    """
+    try:
+        from utils.database import get_db_manager
+        db = get_db_manager()
+        df = db.cargar_partidos(temporada)
+        if df.empty:
+            return pd.DataFrame()
+    except Exception:
+        return pd.DataFrame()
+
+    required = {"HOME_TEAM", "VISITOR_TEAM", "HOME_SCORE", "VISITOR_SCORE"}
+    if not required.issubset(df.columns):
+        return pd.DataFrame()
+
+    _NUM = lambda df, col: pd.to_numeric(df.get(col, 0), errors="coerce").fillna(0)
+
+    stats: dict = {}
+
+    for _, row in df.iterrows():
+        for side, opp in [("HOME", "VISITOR"), ("VISITOR", "HOME")]:
+            team = row.get(f"{side}_TEAM", "")
+            if not team:
+                continue
+            if team not in stats:
+                stats[team] = {
+                    "GP": 0, "W": 0, "PTS": 0, "PTS_OPP": 0,
+                    "FGM": 0, "FGA": 0, "FG3M": 0, "FG3A": 0,
+                    "FTM": 0, "FTA": 0, "OREB": 0, "DREB": 0,
+                    "AST": 0, "TOV": 0, "OPP_OREB": 0,
+                }
+            s = stats[team]
+            pts = float(row.get(f"{side}_SCORE", 0) or 0)
+            pts_opp = float(row.get(f"{opp}_SCORE", 0) or 0)
+            s["GP"] += 1
+            s["PTS"] += pts
+            s["PTS_OPP"] += pts_opp
+            if pts > pts_opp:
+                s["W"] += 1
+            for stat in ["FGM", "FGA", "FG3M", "FG3A", "FTM", "FTA",
+                         "OREB", "DREB", "AST", "TOV"]:
+                col = f"{side}_{stat}"
+                s[stat] += float(row.get(col, 0) or 0)
+            opp_oreb_col = f"{opp}_OREB"
+            s["OPP_OREB"] += float(row.get(opp_oreb_col, 0) or 0)
+
+    if not stats:
+        return pd.DataFrame()
+
+    rows = []
+    for team, s in stats.items():
+        gp = max(s["GP"], 1)
+        fgm_pg = s["FGM"] / gp
+        fga_pg = s["FGA"] / gp
+        fg3m_pg = s["FG3M"] / gp
+        fg3a_pg = s["FG3A"] / gp
+        fta_pg = s["FTA"] / gp
+        oreb_pg = s["OREB"] / gp
+        tov_pg = s["TOV"] / gp
+        pts_pg = s["PTS"] / gp
+        pts_opp_pg = s["PTS_OPP"] / gp
+
+        poss = fga_pg + 0.44 * fta_pg - oreb_pg + tov_pg
+        poss = max(poss, 1)
+        pace = poss * 2
+
+        rows.append({
+            "TEAM_NAME": team,
+            "GP": gp,
+            "W": s["W"],
+            "L": gp - s["W"],
+            "W_PCT": s["W"] / gp,
+            "FGM": fgm_pg,
+            "FGA": fga_pg,
+            "FG3M": fg3m_pg,
+            "FG3A": fg3a_pg,
+            "FTM": s["FTM"] / gp,
+            "FTA": fta_pg,
+            "OREB": oreb_pg,
+            "DREB": s["DREB"] / gp,
+            "AST": s["AST"] / gp,
+            "TOV": tov_pg,
+            "FG3_PCT": fg3m_pg / fg3a_pg if fg3a_pg > 0 else 0.0,
+            "PACE": pace,
+            "E_OFF_RATING": (pts_pg / poss) * 100,
+            "E_DEF_RATING": (pts_opp_pg / poss) * 100,
+            "OPP_OREB": s["OPP_OREB"] / gp,
+            "TEAM_ID": 0,
+        })
+
+    return pd.DataFrame(rows)
+
+
 @st.cache_data(ttl=CACHE_DATA_TTL)
 def obtener_datos_nba(temporada='2023-24', usar_persistencia=True):
     """
@@ -199,6 +300,11 @@ def obtener_datos_nba(temporada='2023-24', usar_persistencia=True):
                             return df_nba
                     except Exception:
                         pass
+                    # Último recurso: calcular stats desde los partidos almacenados
+                    df_nba = _calcular_stats_desde_partidos(temporada)
+                    if not df_nba.empty:
+                        st.warning("Estadísticas calculadas desde historial de partidos (sin acceso a API)")
+                        return df_nba
                 return pd.DataFrame()
         else:
             st.error(f"Error al obtener datos. Causa: {type(e).__name__}: {e}")
@@ -221,6 +327,10 @@ def obtener_datos_nba(temporada='2023-24', usar_persistencia=True):
                 except Exception:
                     pass
             st.info("Tip: Instala nba_api ejecutando: pip install nba-api")
+            df_nba = _calcular_stats_desde_partidos(temporada)
+            if not df_nba.empty:
+                st.warning("Estadísticas calculadas desde historial de partidos (sin acceso a API)")
+                return df_nba
             return pd.DataFrame()
     
     # Guardar datos obtenidos si está habilitada la persistencia
