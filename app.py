@@ -1254,20 +1254,40 @@ def _render_tab_prediction(ctx):
     st.markdown("---")
     st.markdown("### 📺 Predicción en Vivo")
 
-    # Intentar cargar datos en vivo del partido seleccionado
+    # Buscar partido en vivo entre los dos equipos seleccionados.
+    # Primero intenta con partido_seleccionado (vista Partidos del Día);
+    # si no existe, busca en el scoreboard de hoy por nombre de equipo.
     _live_game_id = st.session_state.get("partido_seleccionado")
     _live_data = None
+
+    if not _live_game_id:
+        try:
+            _juegos = get_scoreboard().get("scoreboard", {}).get("games", [])
+            for _j in _juegos:
+                if _j.get("gameStatus") != 2:  # solo partidos en curso
+                    continue
+                _h = _j.get("homeTeam", {})
+                _a = _j.get("awayTeam", {})
+                _home_full = f"{_h.get('teamCity', '')} {_h.get('teamName', '')}".strip()
+                _away_full = f"{_a.get('teamCity', '')} {_a.get('teamName', '')}".strip()
+                if {eq_a, eq_b} == {_home_full, _away_full}:
+                    _live_game_id = _j.get("gameId")
+                    break
+        except Exception:
+            pass
+
     if _live_game_id:
         try:
             _live_data = get_live_team_stats(str(_live_game_id))
         except Exception:
             pass
 
-    _live_active = _live_data is not None
+    # Si el partido no está en curso _live_data es None (CDN devuelve 403 en pre-game)
+    _live_active = _live_data is not None and _live_data.get("period", 0) > 0
     if _live_active:
         st.caption("Datos cargados automáticamente del partido en curso. Puedes ajustarlos manualmente.")
     else:
-        st.caption("Ingresa el marcador actual para obtener una predicción actualizada durante el partido")
+        st.caption("El partido no ha comenzado o no está en vivo. Puedes ingresar datos manualmente.")
 
     _q_default    = max(0, min(3, (_live_data["period"] if _live_active else 1) - 1))
     _home_default  = int(_live_data["home"]["score"])    if _live_active else 0
