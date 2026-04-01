@@ -52,7 +52,10 @@ from analysis.four_factors import (
     predecir_probabilidad_cuatro_factores_elo,
 )
 from analysis.predictions import calcular_net_rating
-from ml.model_inference import predecir_partido as predecir_ml
+from ml.model_inference import (
+    predecir_partido as predecir_ml,
+    reset_cache as reset_ml_cache,
+)
 from ml.live_prediction import predecir_en_vivo, get_model_stats as get_live_model_stats
 from analysis.visualizations import (
     crear_comparacion_elo,
@@ -85,6 +88,27 @@ st.set_page_config(
 )
 
 apply_custom_styles()
+
+
+# ──────────────────────────────────────────────
+# Cached Resources - Evita recargar modelos en cada request
+# ──────────────────────────────────────────────
+
+
+@st.cache_resource(show_spinner=False)
+def get_cached_ml_model():
+    """Carga el modelo ML una sola vez y lo cachea."""
+    from ml.model_inference import cargar_modelo as _cargar
+
+    return _cargar()
+
+
+@st.cache_resource(show_spinner=False)
+def get_cached_live_models():
+    """Carga los modelos en vivo una sola vez."""
+    from ml.live_prediction import _load_live_models
+
+    return _load_live_models()
 
 
 # ──────────────────────────────────────────────
@@ -1119,36 +1143,12 @@ def _render_tab_prediction(ctx):
         "baseline_6040": "4 Factores + Elo (60/40)",
     }.get(modelo_tipo, modelo_tipo)
 
-    # Watermark
-    st.markdown(
-        f"""
-        <div style="position: fixed; bottom: 10px; right: 10px; font-size: 0.6rem; color: rgba(255,255,255,0.1); z-index: 9999;">
-            {user} · {datetime.now().strftime("%Y-%m-%d %H:%M")}
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
     # ──────────────────────────────────────────────
     # SECCIÓN 1: Predicción Pre-Partido
     # ──────────────────────────────────────────────
-    st.markdown(
-        f"""
-        <div style="background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%); 
-                    padding: 1.5rem; border-radius: 1rem; margin-bottom: 1.5rem;
-                    border: 1px solid rgba(255,255,255,0.1);">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
-                <span style="font-size: 1.1rem; font-weight: 600;">🎯 Predicción Pre-Partido</span>
-                <span style="font-size: 0.85rem; color: #888; background: rgba(255,255,255,0.1); 
-                             padding: 0.25rem 0.75rem; border-radius: 1rem;">{modelo_label}</span>
-            </div>
-            <div style="font-size: 0.8rem; color: #666;">
-                Accuracy: 67.0% (val) · 65.8% (test) · 104 features · 7,128 partidos
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    st.markdown(f"## {mi('psychology')} Predicción — {modelo_label}")
+    if modelo_tipo != "baseline_6040":
+        st.caption("7,128 partidos · 104 features · 67% accuracy")
 
     favorito = eq_a if prob_a_pct > prob_b_pct else eq_b
     favorito_prob = max(prob_a_pct, prob_b_pct)
@@ -1231,8 +1231,8 @@ def _render_tab_prediction(ctx):
 
     factors.append(("Localía", eq_b, "+3-5% típico"))
 
-    col_factors = st.columns(len(factors))
-    for i, (label, value, detail) in enumerate(col_factors):
+    col_factors = st.columns(min(len(factors), 5))
+    for i, (label, value, detail) in enumerate(factors):
         with col_factors[i]:
             st.markdown(
                 f"""
@@ -1340,7 +1340,7 @@ def _render_tab_prediction(ctx):
     # SECCIÓN 3: Evolución de la Predicción
     # ──────────────────────────────────────────────
     st.markdown("---")
-    st.markdown("### 📈 Evolución de la Predicción")
+    st.markdown("### 📈 Evolución")
 
     evolution_data = [
         {
@@ -1362,57 +1362,31 @@ def _render_tab_prediction(ctx):
 
     evolution_df = pd.DataFrame(evolution_data)
 
-    col_ev1, col_ev2 = st.columns([3, 1])
-    with col_ev1:
-        for _, row in evolution_df.iterrows():
-            bar_a = "█" * int(row["prob_a"] * 40)
-            bar_b = "█" * int(row["prob_b"] * 40)
-            delta_a = ""
-            delta_b = ""
-            if len(evolution_df) > 1 and row["momento"] != "Pre-Partido":
-                prev = evolution_df.iloc[0]
-                da = row["prob_a"] - prev["prob_a"]
-                db = row["prob_b"] - prev["prob_b"]
-                delta_a = f" {'↑' if da > 0 else '↓'}{abs(da) * 100:.1f}pp"
-                delta_b = f" {'↑' if db > 0 else '↓'}{abs(db) * 100:.1f}pp"
+    for _, row in evolution_df.iterrows():
+        bar_a = "█" * int(row["prob_a"] * 30)
+        bar_b = "█" * int(row["prob_b"] * 30)
+        delta_a = ""
+        delta_b = ""
+        if len(evolution_df) > 1 and row["momento"] != "Pre-Partido":
+            prev = evolution_df.iloc[0]
+            da = row["prob_a"] - prev["prob_a"]
+            db = row["prob_b"] - prev["prob_b"]
+            delta_a = f" {'↑' if da > 0 else '↓'}{abs(da) * 100:.0f}pp"
+            delta_b = f" {'↑' if db > 0 else '↓'}{abs(db) * 100:.0f}pp"
 
-            st.markdown(
-                f"""
-                <div style="margin-bottom: 0.5rem;">
-                    <div style="font-size: 0.8rem; color: #888; margin-bottom: 0.25rem;">{row["momento"]}</div>
-                    <div style="display: flex; align-items: center; gap: 0.5rem;">
-                        <span style="width: 80px; font-size: 0.75rem; text-align: right;">{eq_a.split()[-1]}</span>
-                        <span style="color: #4CAF50; font-family: monospace;">{bar_a}</span>
-                        <span style="width: 50px; font-size: 0.8rem; font-weight: 600;">{row["prob_a"]:.0%}</span>
-                        <span style="font-size: 0.7rem; color: #4CAF50;">{delta_a}</span>
-                    </div>
-                    <div style="display: flex; align-items: center; gap: 0.5rem;">
-                        <span style="width: 80px; font-size: 0.75rem; text-align: right;">{eq_b.split()[-1]}</span>
-                        <span style="color: #2196F3; font-family: monospace;">{bar_b}</span>
-                        <span style="width: 50px; font-size: 0.8rem; font-weight: 600;">{row["prob_b"]:.0%}</span>
-                        <span style="font-size: 0.7rem; color: #2196F3;">{delta_b}</span>
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
+        st.markdown(
+            f"**{row['momento']}**\n"
+            f"- {eq_a.split()[-1]}: `{bar_a}` **{row['prob_a']:.0%}** {delta_a}\n"
+            f"- {eq_b.split()[-1]}: `{bar_b}` **{row['prob_b']:.0%}** {delta_b}"
+        )
+
+    if live_result:
+        stats = get_live_model_stats()
+        q_key = f"Q{quarter_sel}"
+        if q_key in stats:
+            st.caption(
+                f"Modelo en vivo Q{quarter_sel}: accuracy {stats[q_key]['accuracy']:.1%}"
             )
-
-    with col_ev2:
-        if live_result:
-            stats = get_live_model_stats()
-            q_key = f"Q{quarter_sel}"
-            if q_key in stats:
-                st.markdown(
-                    f"""
-                    <div style="background: rgba(255,255,255,0.05); padding: 1rem; border-radius: 0.5rem;
-                                border: 1px solid rgba(255,255,255,0.1);">
-                        <div style="font-size: 0.8rem; color: #888; margin-bottom: 0.5rem;">Modelo en Vivo</div>
-                        <div style="font-size: 1.5rem; font-weight: 700; color: #FFD700;">{stats[q_key]["accuracy"]:.1%}</div>
-                        <div style="font-size: 0.7rem; color: #666;">accuracy Q{quarter_sel}</div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
 
         if abs(live_prob_a - live_prob_b) < 0.1:
             st.warning("⚡ **Partido muy parejo.** Cualquiera puede ganar.")
@@ -1420,7 +1394,7 @@ def _render_tab_prediction(ctx):
             st.success(f"🔥 **{eq_a}** domina con **{live_prob_a:.0%}**")
         elif live_prob_b > 0.75:
             st.success(f"🔥 **{eq_b}** domina con **{live_prob_b:.0%}**")
-        elif live_result:
+        else:
             fav = eq_a if live_prob_a > live_prob_b else eq_b
             st.info(
                 f"**{fav}** tiene ligera ventaja ({max(live_prob_a, live_prob_b):.0%})"
@@ -1894,7 +1868,7 @@ def _render_login_page():
 
     col1, col2, col3 = st.columns([1, 2, 1])
     with col2:
-        with st.form("login_form"):
+        with st.form("login_form", clear_on_submit=False):
             username = st.text_input("Usuario", placeholder="Ingresa tu usuario")
             password = st.text_input(
                 "Contraseña", type="password", placeholder="Ingresa tu contraseña"
@@ -1936,6 +1910,7 @@ def _require_auth():
         st.session_state.pop("auth_token", None)
         st.session_state.pop("auth_user", None)
         st.session_state.pop("auth_role", None)
+        st.session_state.pop("_auth_last_check", None)
         return False
 
     st.session_state["auth_user"] = session["username"]
