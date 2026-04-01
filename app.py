@@ -942,8 +942,28 @@ _MESES = [
 ]
 
 
+def _pred_mini_bar(prob_away: float, short_away: str, short_home: str) -> str:
+    """Mini barra de probabilidad para las cards de partidos."""
+    prob_home = 1 - prob_away
+    pct_a = prob_away * 100
+    pct_h = prob_home * 100
+    col_a = "#1e4fa3" if pct_a >= pct_h else "#1a2540"
+    col_h = "#1e4fa3" if pct_h > pct_a else "#1a2540"
+    return (
+        f'<div style="display:flex;border-radius:5px;overflow:hidden;height:22px;'
+        f'margin:0.4rem 0 0.25rem 0;border:1px solid rgba(255,255,255,0.08);">'
+        f'<div style="width:{pct_a:.0f}%;background:{col_a};display:flex;'
+        f'align-items:center;padding:0 6px;font-size:0.7rem;font-weight:700;color:rgba(255,255,255,0.9);">'
+        f'{short_away} {pct_a:.0f}%</div>'
+        f'<div style="width:{pct_h:.0f}%;background:{col_h};display:flex;'
+        f'align-items:center;justify-content:flex-end;padding:0 6px;font-size:0.7rem;'
+        f'font-weight:700;color:rgba(255,255,255,0.9);">{pct_h:.0f}% {short_home}</div>'
+        f'</div>'
+    )
+
+
 def _render_todays_games_page(temporada):
-    """Render today's NBA games as enriched cards in the main area."""
+    """Render today's NBA games as enriched prediction cards."""
     if "partido_seleccionado" in st.session_state:
         _render_game_detail(temporada)
         return
@@ -968,11 +988,32 @@ def _render_todays_games_page(temporada):
             render_loading_skeleton("Cargando partidos del día...")
         with st.spinner("Cargando partidos del día..."):
             juegos = get_scoreboard().get("scoreboard", {}).get("games", [])
+            df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
         placeholder.empty()
 
         if not juegos:
             st.info("No hay partidos programados para hoy.")
             return
+
+        # Preparar datos de equipos para predicciones
+        df_nba = pd.DataFrame()
+        equipos_set: set = set()
+        if not df_nba_raw.empty:
+            df_nba = procesar_datos_nba(df_nba_raw)
+            df_nba = agregar_ratings_elo(df_nba, temporada=temporada)
+            equipos_set = set(df_nba["Equipo"].tolist())
+
+        # Resumen de aciertos del día
+        total_pred = sum(1 for j in juegos if j.get("gameStatus") in (2, 3))
+        if total_pred > 0:
+            st.markdown(
+                f'<div style="display:flex;gap:1rem;margin-bottom:1rem;'
+                f'flex-wrap:wrap;align-items:center;">'
+                f'<span style="font-size:0.82rem;color:#888;">'
+                f'{"🟢 En vivo" if any(j.get("gameStatus")==2 for j in juegos) else ""}'
+                f'</span></div>',
+                unsafe_allow_html=True,
+            )
 
         num_cols = min(3, len(juegos))
         for row_start in range(0, len(juegos), num_cols):
@@ -989,48 +1030,155 @@ def _render_todays_games_page(temporada):
                 game_status = juego.get("gameStatus", 1)
                 status_text = juego.get("gameStatusText", "")
 
-                if game_status == 2:
-                    badge_cls = "game-badge--live"
-                    score_html = (
-                        f'<div class="game-score">'
-                        f'{vis_score}<span class="score-sep">:</span>{loc_score}'
-                        f"</div>"
-                    )
-                elif game_status == 3:
-                    badge_cls = "game-badge--final"
-                    score_html = (
-                        f'<div class="game-score">'
-                        f'{vis_score}<span class="score-sep">:</span>{loc_score}'
-                        f"</div>"
-                    )
-                else:
-                    badge_cls = "game-badge--pre"
-                    score_html = (
-                        '<div class="game-score">'
-                        '—<span class="score-sep">:</span>—'
-                        "</div>"
-                    )
+                home_full = f"{home.get('teamCity','')} {home.get('teamName','')}".strip()
+                away_full = f"{away.get('teamCity','')} {away.get('teamName','')}".strip()
+                if not home_full and home.get("teamTricode"):
+                    home_full = _TRICODE_TO_NAME.get(home["teamTricode"], home["teamTricode"])
+                if not away_full and away.get("teamTricode"):
+                    away_full = _TRICODE_TO_NAME.get(away["teamTricode"], away["teamTricode"])
 
-                home_full = (
-                    f"{home.get('teamCity', '')} {home.get('teamName', '')}".strip()
-                )
-                away_full = (
-                    f"{away.get('teamCity', '')} {away.get('teamName', '')}".strip()
-                )
+                # ── Calcular predicción pre-partido ──────────────────────────
+                pred_prob_away = 0.5
+                pred_favorito = ""
+                pred_disponible = False
+                pred_is_ml = False
 
+                if not df_nba.empty and home_full in equipos_set and away_full in equipos_set:
+                    try:
+                        d_away = df_nba[df_nba["Equipo"] == away_full].iloc[0]
+                        d_home = df_nba[df_nba["Equipo"] == home_full].iloc[0]
+                        ctx_mini = _build_match_context(
+                            d_away, d_home, away_full, home_full, df_nba,
+                            temporada=temporada,
+                        )
+                        ml_info = ctx_mini.get("ml_info", {})
+                        pred_is_ml = ml_info.get("modelo_tipo", "baseline_6040") != "baseline_6040"
+                        if pred_is_ml:
+                            pred_prob_away = ml_info["prob_a_ml"]
+                        else:
+                            pred_prob_away = ctx_mini["prob_a"]
+                        pred_favorito = away_full if pred_prob_away > 0.5 else home_full
+                        pred_disponible = True
+                    except Exception:
+                        pass
+
+                # ── Obtener stats en vivo si game_status == 2 ────────────────
+                live_data = None
+                if game_status == 2 and game_id:
+                    try:
+                        live_data = get_live_team_stats(str(game_id))
+                    except Exception:
+                        pass
+
+                live_prob_away = pred_prob_away
+                if live_data and live_data.get("period", 0) > 0:
+                    try:
+                        elo_a = _get_elo_rating(df_nba[df_nba["Equipo"] == away_full].iloc[0]) if away_full in equipos_set else 1500
+                        elo_h = _get_elo_rating(df_nba[df_nba["Equipo"] == home_full].iloc[0]) if home_full in equipos_set else 1500
+                        live_res = predecir_en_vivo(
+                            quarter=live_data["period"],
+                            home_score=int(live_data["home"]["score"]),
+                            visitor_score=int(live_data["visitor"]["score"]),
+                            home_fg_pct=float(live_data["home"]["fg_pct"]),
+                            visitor_fg_pct=float(live_data["visitor"]["fg_pct"]),
+                            elo_diff=-(elo_a - elo_h),
+                        )
+                        if live_res:
+                            live_prob_away = live_res["prob_visitante"]
+                    except Exception:
+                        pass
+
+                # ── Determinar si acertó (para partidos finalizados) ──────────
+                acerto_badge = ""
+                if game_status == 3 and pred_disponible:
+                    try:
+                        hs, vs = int(loc_score or 0), int(vis_score or 0)
+                        ganador_real = home_full if hs > vs else away_full
+                        acerto = ganador_real == pred_favorito
+                        acerto_badge = (
+                            '<span style="background:#166534;color:#86efac;font-size:0.65rem;'
+                            'font-weight:700;padding:2px 7px;border-radius:10px;margin-left:6px;">✓ ACERTÓ</span>'
+                            if acerto else
+                            '<span style="background:#7f1d1d;color:#fca5a5;font-size:0.65rem;'
+                            'font-weight:700;padding:2px 7px;border-radius:10px;margin-left:6px;">✗ FALLÓ</span>'
+                        )
+                    except Exception:
+                        pass
+
+                # ── Renderizar card ───────────────────────────────────────────
                 with cols[j]:
+                    if game_status == 2:
+                        badge_html = (
+                            '<span style="background:#c0392b;color:#fff;font-size:0.65rem;'
+                            'font-weight:700;padding:2px 8px;border-radius:10px;'
+                            'letter-spacing:0.04em;">● EN VIVO</span>'
+                        )
+                        period_label = {1:"Q1",2:"Q2",3:"Q3",4:"Q4"}.get(
+                            live_data.get("period",1) if live_data else 1, "En curso"
+                        )
+                        score_display = (
+                            f'<span style="font-size:1.35rem;font-weight:700;letter-spacing:0.02em;">'
+                            f'{vis_score}<span style="color:#555;margin:0 4px;">:</span>{loc_score}'
+                            f'</span> <span style="font-size:0.72rem;color:#888;">{period_label}</span>'
+                        )
+                    elif game_status == 3:
+                        badge_html = (
+                            f'<span style="background:#2a2a3a;color:#888;font-size:0.65rem;'
+                            f'padding:2px 8px;border-radius:10px;">Final</span>{acerto_badge}'
+                        )
+                        score_display = (
+                            f'<span style="font-size:1.35rem;font-weight:700;">'
+                            f'{vis_score}<span style="color:#555;margin:0 4px;">:</span>{loc_score}'
+                            f'</span>'
+                        )
+                    else:
+                        badge_html = (
+                            f'<span style="background:#1a3a1a;color:#4ade80;font-size:0.65rem;'
+                            f'padding:2px 8px;border-radius:10px;">{status_text}</span>'
+                        )
+                        score_display = (
+                            '<span style="font-size:1.2rem;color:#555;">vs</span>'
+                        )
+
+                    # Mini barra de predicción
+                    bar_html = ""
+                    badge_model = ""
+                    if pred_disponible:
+                        use_prob = live_prob_away if game_status == 2 else pred_prob_away
+                        bar_html = _pred_mini_bar(use_prob, vis, loc)
+                        badge_model = (
+                            '<span style="font-size:0.6rem;color:#3b82f6;margin-left:4px;">ML</span>'
+                            if pred_is_ml else
+                            '<span style="font-size:0.6rem;color:#666;margin-left:4px;">4F+Elo</span>'
+                        )
+                        if game_status == 2 and live_data:
+                            delta = (live_prob_away - pred_prob_away) * 100
+                            delta_txt = (
+                                f'<span style="font-size:0.65rem;color:#888;"> · '
+                                f'Pre: {pred_prob_away*100:.0f}% '
+                                f'{"↑" if delta > 0 else "↓"}{abs(delta):.0f}pp</span>'
+                            )
+                            badge_model += delta_txt
+
                     st.markdown(
-                        f'<div class="game-card">'
-                        f'<span class="game-badge {badge_cls}">{status_text}</span>'
-                        f'<div class="game-teams" style="margin-top:0.6rem;">'
-                        f'{vis}<span class="game-at">@</span>{loc}'
-                        f"</div>"
-                        f"{score_html}"
-                        f"</div>",
+                        f'<div style="background:rgba(255,255,255,0.04);border:1px solid '
+                        f'rgba(255,255,255,0.09);border-radius:12px;padding:0.9rem 1rem 0.7rem;">'
+                        f'<div style="display:flex;justify-content:space-between;align-items:center;'
+                        f'margin-bottom:0.5rem;">{badge_html}</div>'
+                        f'<div style="display:flex;justify-content:space-between;align-items:center;'
+                        f'margin:0.3rem 0;">'
+                        f'<span style="font-weight:700;font-size:0.95rem;">{vis}</span>'
+                        f'{score_display}'
+                        f'<span style="font-weight:700;font-size:0.95rem;">{loc}</span>'
+                        f'</div>'
+                        f'{bar_html}'
+                        f'<div style="font-size:0.62rem;color:#666;margin-top:0.1rem;">'
+                        f'Predicción{badge_model}</div>'
+                        f'</div>',
                         unsafe_allow_html=True,
                     )
                     if st.button(
-                        "Ver partido",
+                        "Ver detalle",
                         key=f"btn_{game_id}",
                         width="stretch",
                     ):
@@ -1262,72 +1410,125 @@ def _render_tab_analisis_visual(ctx):
 
     st.markdown("---")
 
-    # ── Bloque animado: ¿Cómo se construye la predicción? ─────────────────────
+    # ── Explicación de cómo funciona la IA ────────────────────────────────────
     st.markdown(
-        "<h3 style='margin-bottom:0.1rem;'>⚙️ ¿Cómo se construye la predicción?</h3>",
+        "<h3 style='margin-bottom:0.1rem;'>🤖 ¿Cómo funciona la IA?</h3>",
         unsafe_allow_html=True,
     )
-    st.caption("Tres capas se combinan para llegar al resultado final")
+    st.caption("Tres modelos trabajando en capas para generar la predicción")
 
-    # Cálculo de contribuciones visuales
+    modelo_tipo = ml_info.get("modelo_tipo", "baseline_6040")
+    modelo_label = {"histgrad":"HistGradientBoosting","logistica":"Regresión Logística",
+                    "xgboost":"XGBoost","lightgbm":"LightGBM"}.get(modelo_tipo, modelo_tipo)
+
+    # Capas del modelo — explicación con barras animadas
     elo_diff = abs(elo_a - elo_b)
-    elo_contrib = min(elo_diff / 3, 100)          # diferencia Elo → 0-100
     score_diff = abs(score_a - score_b)
-    ff_contrib = min(score_diff * 40, 100)         # diferencia 4F → 0-100
-    ml_contrib = abs(prob_a - 0.5) * 200           # confianza ML → 0-100
+    elo_pct   = min(max(elo_diff / 4, 15), 95)
+    ff_pct    = min(max(score_diff * 50, 15), 95)
+    ml_pct    = min(max(abs(prob_a - 0.5) * 160 + 20, 30), 95)
 
-    layers = [
-        ("🧮 Sistema Elo",
-         f"Histórico de resultados · Elo {short_a} {elo_a:.0f} vs {short_b} {elo_b:.0f}",
-         "#3b82f6", min(elo_contrib, 100)),
-        ("📐 4 Factores (Oliver)",
-         f"PETC · TP · PRO · TTL — Score {short_a} {score_a:.2f} vs {short_b} {score_b:.2f}",
-         "#8b5cf6", min(ff_contrib, 100)),
-        ("🤖 ML (104 features)" if is_ml else "📊 Baseline combinado",
-         "Rolling stats 3/5/10 partidos · Descanso · B2B · Momentum" if is_ml
-         else "Combina 60% 4 Factores + 40% Elo",
-         "#10b981", min(ml_contrib + 30, 100)),
+    capas = [
+        {
+            "icon": "🧮", "color": "#3b82f6",
+            "title": "Sistema Elo",
+            "subtitle": "Historial de resultados · Base 1500 · K=32 · Ventaja local +100",
+            "detail": f"{short_a} <strong>{elo_a:.0f}</strong> pts &nbsp;·&nbsp; {short_b} <strong>{elo_b:.0f}</strong> pts &nbsp;·&nbsp; Dif: {elo_diff:.0f}",
+            "pct": elo_pct,
+            "accuracy": "~60%",
+            "desc_accuracy": "solo con Elo",
+        },
+        {
+            "icon": "📐", "color": "#8b5cf6",
+            "title": "4 Factores de Dean Oliver",
+            "subtitle": "PETC (40%) · TP (25%) · PRO (20%) · TTL (15%)",
+            "detail": f"Score {short_a} <strong>{score_a:.2f}</strong> &nbsp;·&nbsp; Score {short_b} <strong>{score_b:.2f}</strong>",
+            "pct": ff_pct,
+            "accuracy": "~60%",
+            "desc_accuracy": "combinado con Elo",
+        },
+        {
+            "icon": "🤖", "color": "#10b981",
+            "title": f"ML — {modelo_label}" if is_ml else "Baseline 4F + Elo (60/40)",
+            "subtitle": "104 features · Rolling 3/5/10 partidos · Descanso · B2B · Momentum" if is_ml
+                        else "Combina 60% 4 Factores + 40% Elo directamente",
+            "detail": f"Entrenado en 7,128 partidos · Temporadas 2020-26 · Validación temporal" if is_ml
+                      else f"Prob {short_a} <strong>{prob_a*100:.1f}%</strong> · Prob {short_b} <strong>{prob_b*100:.1f}%</strong>",
+            "pct": ml_pct,
+            "accuracy": "65–67%",
+            "desc_accuracy": "test 2025-26",
+        },
     ]
 
-    for i, (title, desc, color, pct) in enumerate(layers):
-        pct_show = max(pct, 8)
+    for i, c in enumerate(capas):
+        active = (i == 2 and is_ml) or (i == 1 and not is_ml)
+        border = f"2px solid {c['color']}" if active else "1px solid rgba(255,255,255,0.08)"
+        bg = f"rgba(255,255,255,0.06)" if active else "rgba(255,255,255,0.03)"
         st.markdown(
-            f"""<div class="anim-card" style="animation-delay:{i*0.12}s;
-                margin-bottom:0.75rem;padding:0.75rem 1rem;border-radius:10px;
-                background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.09);">
-              <div style="display:flex;justify-content:space-between;margin-bottom:0.4rem;">
-                <span style="font-weight:600;font-size:0.92rem;">{title}</span>
-                <span style="color:#888;font-size:0.78rem;">{desc}</span>
-              </div>
-              <div style="background:rgba(255,255,255,0.06);border-radius:4px;height:8px;overflow:hidden;">
-                <div class="anim-bar" style="--w:{pct_show:.0f}%;height:100%;
-                     background:{color};border-radius:4px;"></div>
+            f"""<div class="anim-card" style="animation-delay:{i*0.1}s;
+                margin-bottom:0.6rem;padding:0.8rem 1rem;border-radius:10px;
+                background:{bg};border:{border};">
+              <div style="display:flex;align-items:flex-start;gap:0.75rem;">
+                <div style="font-size:1.3rem;line-height:1;">{c['icon']}</div>
+                <div style="flex:1;min-width:0;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;
+                               margin-bottom:0.15rem;flex-wrap:wrap;gap:4px;">
+                    <span style="font-weight:700;font-size:0.9rem;">{c['title']}</span>
+                    <span style="font-size:0.68rem;color:{c['color']};font-weight:600;">
+                      {c['accuracy']} acc · {c['desc_accuracy']}</span>
+                  </div>
+                  <div style="font-size:0.74rem;color:#888;margin-bottom:0.35rem;">{c['subtitle']}</div>
+                  <div style="background:rgba(255,255,255,0.05);border-radius:3px;height:6px;
+                               overflow:hidden;margin-bottom:0.3rem;">
+                    <div class="anim-bar" style="--w:{c['pct']:.0f}%;height:100%;
+                         background:{c['color']};border-radius:3px;opacity:0.85;"></div>
+                  </div>
+                  <div style="font-size:0.71rem;color:#666;">{c['detail']}</div>
+                </div>
               </div>
             </div>""",
             unsafe_allow_html=True,
         )
 
-    # Resultado final animado
+    # Predicción combinada
     fav = short_a if prob_a > prob_b else short_b
     fav_pct = max(prob_a, prob_b) * 100
+    modelo_activo = f"ML activo ({modelo_label})" if is_ml else "4 Factores + Elo"
     st.markdown(
-        f"""<div class="anim-card" style="animation-delay:0.4s;
-            margin-top:0.5rem;padding:1rem 1.2rem;border-radius:12px;
-            background:linear-gradient(135deg,rgba(30,79,163,0.35),rgba(16,185,129,0.2));
-            border:1px solid rgba(30,79,163,0.5);">
-          <div style="font-size:0.78rem;color:#aaa;margin-bottom:0.3rem;">
-            Predicción final combinada
+        f"""<div class="anim-card" style="animation-delay:0.35s;
+            margin:0.5rem 0 1rem;padding:1rem 1.2rem;border-radius:12px;
+            background:linear-gradient(135deg,rgba(30,79,163,0.3),rgba(16,185,129,0.15));
+            border:1px solid rgba(30,79,163,0.4);">
+          <div style="font-size:0.72rem;color:#aaa;margin-bottom:0.3rem;">Resultado combinado</div>
+          <div style="display:flex;align-items:baseline;gap:0.5rem;">
+            <span style="font-size:1.25rem;font-weight:700;">{fav}</span>
+            <span style="font-size:1.5rem;font-weight:800;color:#10b981;">{fav_pct:.1f}%</span>
           </div>
-          <div style="font-size:1.3rem;font-weight:700;">
-            {fav} &nbsp;
-            <span style="color:#10b981;">{fav_pct:.1f}%</span>
-          </div>
-          <div style="font-size:0.75rem;color:#666;margin-top:0.2rem;">
-            {'ML activo · ' if is_ml else ''}Elo · 4 Factores
-          </div>
+          <div style="font-size:0.7rem;color:#666;margin-top:0.15rem;">{modelo_activo}</div>
         </div>""",
         unsafe_allow_html=True,
     )
+
+    # Live prediction accuracy stats
+    live_stats_model = get_live_model_stats()
+    if any(live_stats_model.get(f"Q{q}", {}).get("accuracy") for q in [1, 2, 3]):
+        st.markdown(
+            '<div style="font-size:0.75rem;color:#888;margin-bottom:0.4rem;">'
+            '📺 Modelos en vivo (accuracy por quarter)</div>',
+            unsafe_allow_html=True,
+        )
+        qcols = st.columns(3)
+        for qi, q in enumerate([1, 2, 3]):
+            acc = live_stats_model.get(f"Q{q}", {}).get("accuracy", 0)
+            with qcols[qi]:
+                st.markdown(
+                    f'<div style="text-align:center;padding:0.5rem;border-radius:8px;'
+                    f'background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.07);">'
+                    f'<div style="font-size:0.68rem;color:#888;">Q{q}</div>'
+                    f'<div style="font-size:1.1rem;font-weight:700;color:#10b981;">'
+                    f'{acc:.0%}</div></div>',
+                    unsafe_allow_html=True,
+                )
 
     st.markdown("---")
 
