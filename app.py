@@ -982,38 +982,37 @@ def _render_todays_games_page(temporada):
     )
     st.caption(fecha_fmt)
 
+    # ── Paso 1: cargar scoreboard (CDN, rápido) ────────────────────────────────
+    juegos = []
     placeholder = st.empty()
     try:
         with placeholder.container():
             render_loading_skeleton("Cargando partidos del día...")
-        with st.spinner("Cargando partidos del día..."):
-            juegos = get_scoreboard().get("scoreboard", {}).get("games", [])
-            df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
+        juegos = get_scoreboard().get("scoreboard", {}).get("games", [])
         placeholder.empty()
+    except Exception as e:
+        placeholder.empty()
+        st.error(f"No se pudo cargar el scoreboard: {e}")
+        return
 
-        if not juegos:
-            st.info("No hay partidos programados para hoy.")
-            return
+    if not juegos:
+        st.info("No hay partidos programados para hoy.")
+        return
 
-        # Preparar datos de equipos para predicciones
-        df_nba = pd.DataFrame()
-        equipos_set: set = set()
-        if not df_nba_raw.empty:
-            df_nba = procesar_datos_nba(df_nba_raw)
-            df_nba = agregar_ratings_elo(df_nba, temporada=temporada)
-            equipos_set = set(df_nba["Equipo"].tolist())
+    any_live = any(j.get("gameStatus") == 2 for j in juegos)
+    if any_live:
+        st.markdown(
+            '<span style="background:#c0392b;color:#fff;font-size:0.68rem;font-weight:700;'
+            'padding:2px 9px;border-radius:10px;letter-spacing:0.04em;">● Partidos en curso</span>',
+            unsafe_allow_html=True,
+        )
 
-        # Resumen de aciertos del día
-        total_pred = sum(1 for j in juegos if j.get("gameStatus") in (2, 3))
-        if total_pred > 0:
-            st.markdown(
-                f'<div style="display:flex;gap:1rem;margin-bottom:1rem;'
-                f'flex-wrap:wrap;align-items:center;">'
-                f'<span style="font-size:0.82rem;color:#888;">'
-                f'{"🟢 En vivo" if any(j.get("gameStatus")==2 for j in juegos) else ""}'
-                f'</span></div>',
-                unsafe_allow_html=True,
-            )
+    # ── Paso 2: datos de equipos (cacheados en session_state para no bloquear) ──
+    _df_key = f"df_nba_{temporada}"
+    df_nba: pd.DataFrame = st.session_state.get(_df_key, pd.DataFrame())
+    equipos_set: set = set(df_nba["Equipo"].tolist()) if not df_nba.empty else set()
+
+    try:
 
         num_cols = min(3, len(juegos))
         for row_start in range(0, len(juegos), num_cols):
@@ -1188,8 +1187,20 @@ def _render_todays_games_page(temporada):
                         st.rerun()
 
     except Exception as e:
-        placeholder.empty()
-        st.error(f"Error al cargar partidos: {e}")
+        st.error(f"Error al renderizar partidos: {e}")
+
+    # ── Carga diferida de datos de equipo (no bloquea el render inicial) ───────
+    if _df_key not in st.session_state:
+        with st.spinner("Cargando datos de predicción…"):
+            try:
+                df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
+                if not df_nba_raw.empty:
+                    _df_proc = procesar_datos_nba(df_nba_raw)
+                    _df_proc = agregar_ratings_elo(_df_proc, temporada=temporada)
+                    st.session_state[_df_key] = _df_proc
+                    st.rerun()
+            except Exception:
+                pass  # predicciones no críticas
 
 
 # ──────────────────────────────────────────────
