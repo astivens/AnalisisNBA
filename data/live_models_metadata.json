@@ -1,0 +1,22 @@
+{
+  "fecha_entrenamiento": "2026-04-01T15:37:29.950327",
+  "num_filas": 2283,
+  "num_partidos": 761,
+  "modelos": {
+    "Q1": {
+      "train_accuracy": 0.7598684210526315,
+      "test_accuracy": 0.7777777777777778,
+      "test_logloss": 0.4831421322063466
+    },
+    "Q2": {
+      "train_accuracy": 0.7960526315789473,
+      "test_accuracy": 0.7254901960784313,
+      "test_logloss": 0.44595546037511047
+    },
+    "Q3": {
+      "train_accuracy": 0.8963815789473685,
+      "test_accuracy": 0.8888888888888888,
+      "test_logloss": 0.24755392618335542
+    }
+  }
+}
