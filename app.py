@@ -829,20 +829,7 @@ def _render_game_detail(temporada):
         st.info("No se pudieron identificar los equipos para la comparación.")
         return
 
-    tab_stats, tab_comp, tab_pred = st.tabs(
-        [
-            "Estadísticas",
-            "Comparación",
-            "Predicción",
-        ]
-    )
-
-    with tab_stats:
-        _render_boxscore_tab(game_id)
-
-    with tab_comp:
-        _render_tab_overview(ctx)
-        _render_tab_analysis(ctx)
+    tab_pred, tab_stats = st.tabs(["🎯 Predicción", "📋 Estadísticas"])
 
     with tab_pred:
         juego = _obtener_partido_hoy_por_id(game_id)
@@ -920,6 +907,18 @@ def _render_game_detail(temporada):
             )
 
         _render_tab_prediction(ctx)
+
+    with tab_stats:
+        _render_boxscore_tab(game_id)
+        st.markdown("---")
+        render_bento_grid(
+            ctx["datos_a"], ctx["datos_b"],
+            equipo_a_name, equipo_b_name,
+            ctx["net_rating_a"], ctx["net_rating_b"],
+            ctx["prob_a"], ctx["prob_b"],
+        )
+        with st.expander("📊 Tabla comparativa", expanded=False):
+            render_comparison_table(ctx["comparacion_df"], equipo_a_name, equipo_b_name)
 
 
 # ──────────────────────────────────────────────
@@ -1221,21 +1220,135 @@ def _render_analysis_four_factors(ctx):
         """)
 
 
-def _render_tab_analysis(ctx):
-    """Analysis tab with horizontal sub-navigation for progressive disclosure."""
-    seccion = st.radio(
-        "Sección de análisis",
-        ["Eficiencia", "Creación de Juego", "4 Factores + Elo"],
-        horizontal=True,
-        label_visibility="collapsed",
+def _render_tab_analisis_visual(ctx):
+    """Tab Análisis: explicación visual y animada de cómo funciona la predicción."""
+    eq_a, eq_b = ctx["equipo_a"], ctx["equipo_b"]
+    short_a, short_b = eq_a.split()[-1], eq_b.split()[-1]
+    ml_info = ctx.get("ml_info", {})
+    is_ml = ml_info.get("modelo_tipo", "baseline_6040") != "baseline_6040"
+    elo_a, elo_b = ctx["rating_elo_a"], ctx["rating_elo_b"]
+    score_a, score_b = ctx["score_a"], ctx["score_b"]
+    prob_a = ml_info.get("prob_a_ml", ctx["prob_a"]) if is_ml else ctx["prob_a"]
+    prob_b = 1 - prob_a
+    df_nba = ctx["df_nba"]
+
+    # ── CSS animations ─────────────────────────────────────────────────────────
+    st.markdown("""
+    <style>
+    @keyframes fillBar { from { width: 0%; } to { width: var(--w); } }
+    @keyframes fadeUp  { from { opacity:0; transform:translateY(8px); }
+                         to   { opacity:1; transform:translateY(0); } }
+    @keyframes pulse   { 0%,100% { opacity:1; } 50% { opacity:.55; } }
+    .anim-bar { animation: fillBar .9s cubic-bezier(.4,0,.2,1) forwards; }
+    .anim-card { animation: fadeUp .5s ease forwards; }
+    .live-dot  { animation: pulse 1.4s infinite; }
+    </style>
+    """, unsafe_allow_html=True)
+
+    # ── Bento resumen compacto ──────────────────────────────────────────────────
+    st.markdown(
+        f"<h3 style='margin-bottom:0.25rem;'>📋 {short_a} vs {short_b}</h3>",
+        unsafe_allow_html=True,
+    )
+    c1, c2, c3, c4 = st.columns(4)
+    with c1: st.metric("Elo " + short_a, f"{elo_a:.0f}")
+    with c2: st.metric("Elo " + short_b, f"{elo_b:.0f}")
+    with c3: st.metric("Score 4F " + short_a, f"{score_a:.2f}")
+    with c4: st.metric("Score 4F " + short_b, f"{score_b:.2f}")
+
+    # ── Tabla de comparación (colapsada) ───────────────────────────────────────
+    with st.expander("📊 Tabla comparativa de estadísticas", expanded=False):
+        render_comparison_table(ctx["comparacion_df"], eq_a, eq_b)
+
+    st.markdown("---")
+
+    # ── Bloque animado: ¿Cómo se construye la predicción? ─────────────────────
+    st.markdown(
+        "<h3 style='margin-bottom:0.1rem;'>⚙️ ¿Cómo se construye la predicción?</h3>",
+        unsafe_allow_html=True,
+    )
+    st.caption("Tres capas se combinan para llegar al resultado final")
+
+    # Cálculo de contribuciones visuales
+    elo_diff = abs(elo_a - elo_b)
+    elo_contrib = min(elo_diff / 3, 100)          # diferencia Elo → 0-100
+    score_diff = abs(score_a - score_b)
+    ff_contrib = min(score_diff * 40, 100)         # diferencia 4F → 0-100
+    ml_contrib = abs(prob_a - 0.5) * 200           # confianza ML → 0-100
+
+    layers = [
+        ("🧮 Sistema Elo",
+         f"Histórico de resultados · Elo {short_a} {elo_a:.0f} vs {short_b} {elo_b:.0f}",
+         "#3b82f6", min(elo_contrib, 100)),
+        ("📐 4 Factores (Oliver)",
+         f"PETC · TP · PRO · TTL — Score {short_a} {score_a:.2f} vs {short_b} {score_b:.2f}",
+         "#8b5cf6", min(ff_contrib, 100)),
+        ("🤖 ML (104 features)" if is_ml else "📊 Baseline combinado",
+         "Rolling stats 3/5/10 partidos · Descanso · B2B · Momentum" if is_ml
+         else "Combina 60% 4 Factores + 40% Elo",
+         "#10b981", min(ml_contrib + 30, 100)),
+    ]
+
+    for i, (title, desc, color, pct) in enumerate(layers):
+        pct_show = max(pct, 8)
+        st.markdown(
+            f"""<div class="anim-card" style="animation-delay:{i*0.12}s;
+                margin-bottom:0.75rem;padding:0.75rem 1rem;border-radius:10px;
+                background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.09);">
+              <div style="display:flex;justify-content:space-between;margin-bottom:0.4rem;">
+                <span style="font-weight:600;font-size:0.92rem;">{title}</span>
+                <span style="color:#888;font-size:0.78rem;">{desc}</span>
+              </div>
+              <div style="background:rgba(255,255,255,0.06);border-radius:4px;height:8px;overflow:hidden;">
+                <div class="anim-bar" style="--w:{pct_show:.0f}%;height:100%;
+                     background:{color};border-radius:4px;"></div>
+              </div>
+            </div>""",
+            unsafe_allow_html=True,
+        )
+
+    # Resultado final animado
+    fav = short_a if prob_a > prob_b else short_b
+    fav_pct = max(prob_a, prob_b) * 100
+    st.markdown(
+        f"""<div class="anim-card" style="animation-delay:0.4s;
+            margin-top:0.5rem;padding:1rem 1.2rem;border-radius:12px;
+            background:linear-gradient(135deg,rgba(30,79,163,0.35),rgba(16,185,129,0.2));
+            border:1px solid rgba(30,79,163,0.5);">
+          <div style="font-size:0.78rem;color:#aaa;margin-bottom:0.3rem;">
+            Predicción final combinada
+          </div>
+          <div style="font-size:1.3rem;font-weight:700;">
+            {fav} &nbsp;
+            <span style="color:#10b981;">{fav_pct:.1f}%</span>
+          </div>
+          <div style="font-size:0.75rem;color:#666;margin-top:0.2rem;">
+            {'ML activo · ' if is_ml else ''}Elo · 4 Factores
+          </div>
+        </div>""",
+        unsafe_allow_html=True,
     )
 
-    if seccion == "Eficiencia":
+    st.markdown("---")
+
+    # ── 4 Factores + Elo: gráficos ─────────────────────────────────────────────
+    st.markdown("### 📐 4 Factores — detalle")
+    factores_df = calcular_cuatro_factores_comparacion(
+        ctx["datos_a"], ctx["datos_b"], eq_a, eq_b, df_nba
+    )
+    col1, col2 = st.columns(2)
+    with col1:
+        st.plotly_chart(crear_grafico_cuatro_factores(factores_df, eq_a, eq_b), width="stretch")
+    with col2:
+        st.plotly_chart(crear_grafico_radar_cuatro_factores(factores_df, eq_a, eq_b), width="stretch")
+
+    st.markdown("### 📈 Comparación Elo")
+    st.plotly_chart(crear_comparacion_elo(elo_a, elo_b, eq_a, eq_b), width="stretch")
+
+    # ── Eficiencia y ritmo (secundario, colapsado) ─────────────────────────────
+    with st.expander("Eficiencia y Ritmo de Juego", expanded=False):
         _render_analysis_efficiency(ctx)
-    elif seccion == "Creación de Juego":
         _render_analysis_playmaking(ctx)
-    else:
-        _render_analysis_four_factors(ctx)
 
 
 # ──────────────────────────────────────────────
@@ -1951,22 +2064,13 @@ def _render_main(temporada):
     datos_b = df_nba[df_nba["Equipo"] == equipo_b].iloc[0]
     ctx = _build_match_context(datos_a, datos_b, equipo_a, equipo_b, df_nba, temporada=temporada)
 
-    tab_overview, tab_analysis, tab_prediction = st.tabs(
-        [
-            "Resumen",
-            "Análisis",
-            "Predicción",
-        ]
-    )
-
-    with tab_overview:
-        _render_tab_overview(ctx)
-
-    with tab_analysis:
-        _render_tab_analysis(ctx)
+    tab_prediction, tab_analysis = st.tabs(["🎯 Predicción", "📊 Análisis"])
 
     with tab_prediction:
         _render_tab_prediction(ctx)
+
+    with tab_analysis:
+        _render_tab_analisis_visual(ctx)
 
 
 def _render_login_page():
