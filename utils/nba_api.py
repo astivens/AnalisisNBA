@@ -189,12 +189,16 @@ def obtener_datos_nba(temporada='2023-24', usar_persistencia=True):
                             st.warning("Usando datos guardados debido a error en API")
                             return df_nba
                     except Exception:
-                        # Fallback a JSON
+                        pass
+                    # Intentar JSON independientemente de si la BD devolvió vacío o lanzó excepción
+                    try:
                         from utils.persistence import cargar_estadisticas_equipos
                         df_nba = cargar_estadisticas_equipos(temporada)
                         if not df_nba.empty:
                             st.warning("Usando datos guardados (JSON) debido a error en API")
                             return df_nba
+                    except Exception:
+                        pass
                 return pd.DataFrame()
         else:
             st.error(f"Error al obtener datos. Causa: {type(e).__name__}: {e}")
@@ -207,12 +211,15 @@ def obtener_datos_nba(temporada='2023-24', usar_persistencia=True):
                         st.warning("Usando datos guardados debido a error en API")
                         return df_nba
                 except Exception:
-                    # Fallback a JSON
+                    pass
+                try:
                     from utils.persistence import cargar_estadisticas_equipos
                     df_nba = cargar_estadisticas_equipos(temporada)
                     if not df_nba.empty:
                         st.warning("Usando datos guardados (JSON) debido a error en API")
                         return df_nba
+                except Exception:
+                    pass
             st.info("Tip: Instala nba_api ejecutando: pip install nba-api")
             return pd.DataFrame()
     

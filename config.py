@@ -26,14 +26,15 @@ NBA_HEADERS = {
 }
 
 # Timeouts para solicitudes
-REQUEST_CONNECT_TIMEOUT = 10
-REQUEST_READ_TIMEOUT = 25
-NBA_API_TIMEOUT = 30
+# Valores cortos para fallar rápido y pasar al fallback sin bloquear la UI
+REQUEST_CONNECT_TIMEOUT = 5
+REQUEST_READ_TIMEOUT = 10
+NBA_API_TIMEOUT = 15
 VALIDATION_TIMEOUT = 10
 
 # Configuración de retry
-RETRY_TOTAL = 2
-RETRY_BACKOFF_FACTOR = 1
+RETRY_TOTAL = 1
+RETRY_BACKOFF_FACTOR = 0.5
 RETRY_STATUS_FORCELIST = [429, 500, 502, 503, 504]
 
 # Configuración de cache (en segundos)

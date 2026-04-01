@@ -1953,9 +1953,18 @@ def _render_auth_header():
 
 def main():
     """Application entry point with auth gate."""
+    # Envolver el login en un contenedor vacíable para que Streamlit lo elimine
+    # de inmediato al autenticarse, evitando el "ghost form" durante la carga lenta.
+    _login_slot = st.empty()
+
     if not _require_auth():
-        _render_login_page()
+        with _login_slot.container():
+            _render_login_page()
         return
+
+    # Limpia el slot del login antes de empezar a renderizar la app.
+    # Esto envía el delta de borrado al frontend aunque obtener_datos_nba tarde.
+    _login_slot.empty()
 
     _render_auth_header()
 
