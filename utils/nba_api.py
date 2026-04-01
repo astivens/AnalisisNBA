@@ -54,7 +54,19 @@ def _calcular_stats_desde_partidos(temporada: str) -> pd.DataFrame:
 
     _NUM = lambda df, col: pd.to_numeric(df.get(col, 0), errors="coerce").fillna(0)
 
+    import math
+
+    def _safe(val) -> float:
+        """Convierte a float descartando NaN/None → 0."""
+        try:
+            v = float(val)
+            return 0.0 if math.isnan(v) or math.isinf(v) else v
+        except (TypeError, ValueError):
+            return 0.0
+
     stats: dict = {}
+    # Contadores de juegos con box-score válido por equipo (para promediar solo esos)
+    stats_gp: dict = {}
 
     for _, row in df.iterrows():
         for side, opp in [("HOME", "VISITOR"), ("VISITOR", "HOME")]:
@@ -68,20 +80,22 @@ def _calcular_stats_desde_partidos(temporada: str) -> pd.DataFrame:
                     "FTM": 0, "FTA": 0, "OREB": 0, "DREB": 0,
                     "AST": 0, "TOV": 0, "OPP_OREB": 0,
                 }
+                stats_gp[team] = 0  # partidos con box-score válido
             s = stats[team]
-            pts = float(row.get(f"{side}_SCORE", 0) or 0)
-            pts_opp = float(row.get(f"{opp}_SCORE", 0) or 0)
+            pts = _safe(row.get(f"{side}_SCORE", 0))
+            pts_opp = _safe(row.get(f"{opp}_SCORE", 0))
             s["GP"] += 1
             s["PTS"] += pts
             s["PTS_OPP"] += pts_opp
             if pts > pts_opp:
                 s["W"] += 1
-            for stat in ["FGM", "FGA", "FG3M", "FG3A", "FTM", "FTA",
-                         "OREB", "DREB", "AST", "TOV"]:
-                col = f"{side}_{stat}"
-                s[stat] += float(row.get(col, 0) or 0)
-            opp_oreb_col = f"{opp}_OREB"
-            s["OPP_OREB"] += float(row.get(opp_oreb_col, 0) or 0)
+            fgm_val = _safe(row.get(f"{side}_FGM"))
+            if fgm_val > 0:  # solo sumar si el partido tiene box-score real
+                stats_gp[team] += 1
+                for stat in ["FGM", "FGA", "FG3M", "FG3A", "FTM", "FTA",
+                             "OREB", "DREB", "AST", "TOV"]:
+                    s[stat] += _safe(row.get(f"{side}_{stat}"))
+            s["OPP_OREB"] += _safe(row.get(f"{opp}_OREB"))
 
     if not stats:
         return pd.DataFrame()
@@ -89,13 +103,15 @@ def _calcular_stats_desde_partidos(temporada: str) -> pd.DataFrame:
     rows = []
     for team, s in stats.items():
         gp = max(s["GP"], 1)
-        fgm_pg = s["FGM"] / gp
-        fga_pg = s["FGA"] / gp
-        fg3m_pg = s["FG3M"] / gp
-        fg3a_pg = s["FG3A"] / gp
-        fta_pg = s["FTA"] / gp
-        oreb_pg = s["OREB"] / gp
-        tov_pg = s["TOV"] / gp
+        # Para box-score stats, usar solo los partidos con datos reales
+        bs_gp = max(stats_gp.get(team, 0), 1)
+        fgm_pg = s["FGM"] / bs_gp
+        fga_pg = s["FGA"] / bs_gp
+        fg3m_pg = s["FG3M"] / bs_gp
+        fg3a_pg = s["FG3A"] / bs_gp
+        fta_pg = s["FTA"] / bs_gp
+        oreb_pg = s["OREB"] / bs_gp
+        tov_pg = s["TOV"] / bs_gp
         pts_pg = s["PTS"] / gp
         pts_opp_pg = s["PTS_OPP"] / gp
 
@@ -113,11 +129,11 @@ def _calcular_stats_desde_partidos(temporada: str) -> pd.DataFrame:
             "FGA": fga_pg,
             "FG3M": fg3m_pg,
             "FG3A": fg3a_pg,
-            "FTM": s["FTM"] / gp,
+            "FTM": s["FTM"] / bs_gp,
             "FTA": fta_pg,
             "OREB": oreb_pg,
-            "DREB": s["DREB"] / gp,
-            "AST": s["AST"] / gp,
+            "DREB": s["DREB"] / bs_gp,
+            "AST": s["AST"] / bs_gp,
             "TOV": tov_pg,
             "FG3_PCT": fg3m_pg / fg3a_pg if fg3a_pg > 0 else 0.0,
             "PACE": pace,
