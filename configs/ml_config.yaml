@@ -1,0 +1,42 @@
+# Configuración del pipeline de ML
+
+dataset:
+  min_season_year: 2020
+  rolling_window: 5
+  output_path: "data/dataset_partidos.parquet"
+
+entrenamiento:
+  val_season: null  # null = penúltima temporada disponible
+  test_season: null  # null = última temporada disponible
+
+  modelos:
+    logistica:
+      enabled: true
+      C: 1.0
+      max_iter: 1000
+
+    histgrad:
+      enabled: true
+      max_iter: 200
+      max_depth: 4
+      learning_rate: 0.1
+
+    xgboost:
+      enabled: false
+      n_estimators: 200
+      max_depth: 4
+      learning_rate: 0.1
+
+    lightgbm:
+      enabled: false
+      n_estimators: 200
+      max_depth: 4
+      learning_rate: 0.1
+
+  calibracion:
+    method: "sigmoid"
+    enabled: true
+
+produccion:
+  modelo_path: "data/model_produccion.joblib"
+  fallback_6040: true  # Si no hay modelo ML, usar baseline 60/40

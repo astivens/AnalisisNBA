@@ -37,15 +37,18 @@ ENV/
 .streamlit/
 
 # Datos y cache
-# data/  # Comentado: Railway necesita crear este directorio
-*.json
-!package.json
-!data/**/*.json  # Permitir archivos JSON en data/ para persistencia
 *.db
 *.sqlite
+*.parquet
+*.enc
+
+# Sesiones y usuarios (datos sensibles)
+data/users.json
+data/sessions.json
 
 # Logs
 *.log
+data/logs/
 
 # Variables de entorno
 .env
@@ -57,3 +60,6 @@ Thumbs.db
 
 # Railway
 .railway/
+
+# Box scores descargados (grandes)
+data/box_scores/

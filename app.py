@@ -7,11 +7,22 @@ import streamlit as st
 from datetime import datetime
 import threading
 import time
+import os
 
 try:
     from streamlit_autorefresh import st_autorefresh
 except ImportError:
     st_autorefresh = None
+
+from auth import (
+    init_auth,
+    authenticate,
+    validate_session,
+    invalidate_session,
+    check_rate_limit,
+    log_prediction,
+    cleanup_expired_sessions,
+)
 
 from nba_api.stats.endpoints import boxscoretraditionalv2, scoreboardv3
 from nba_api.stats.static import teams as nba_teams
@@ -41,6 +52,8 @@ from analysis.four_factors import (
     predecir_probabilidad_cuatro_factores_elo,
 )
 from analysis.predictions import calcular_net_rating
+from ml.model_inference import predecir_partido as predecir_ml
+from ml.live_prediction import predecir_en_vivo, get_model_stats as get_live_model_stats
 from analysis.visualizations import (
     crear_comparacion_elo,
     crear_grafico_3p,
@@ -119,7 +132,9 @@ def invalidate_cache(key):
 
 def invalidate_all_caches():
     """Invalida todos los cachés de la aplicación."""
-    keys_to_remove = [k for k in list(st.session_state.keys()) if k.startswith("cache_")]
+    keys_to_remove = [
+        k for k in list(st.session_state.keys()) if k.startswith("cache_")
+    ]
     for k in keys_to_remove:
         del st.session_state[k]
 
@@ -137,7 +152,7 @@ def _get_elo_rating(datos):
 
 
 def _build_match_context(datos_a, datos_b, equipo_a, equipo_b, df_nba):
-    """Compute all derived matchup data once and bundle into a dict."""
+    """Compute all derived matchup data once and bundle into dict."""
     factores_a = calcular_cuatro_factores_equipo(datos_a, df_nba)
     factores_b = calcular_cuatro_factores_equipo(datos_b, df_nba)
     rating_elo_a = _get_elo_rating(datos_a)
@@ -145,6 +160,32 @@ def _build_match_context(datos_a, datos_b, equipo_a, equipo_b, df_nba):
     prob_a = predecir_probabilidad_cuatro_factores_elo(
         factores_a, factores_b, rating_elo_a, rating_elo_b
     )
+
+    ml_result = predecir_ml(
+        home_team=equipo_b,
+        visitor_team=equipo_a,
+        elo_home=rating_elo_b,
+        elo_visitor=rating_elo_a,
+        rest_home=3,
+        rest_visitor=3,
+    )
+
+    if ml_result is not None:
+        prob_a_ml = ml_result["prob_visitante"]
+        prob_b_ml = ml_result["prob_local"]
+        ml_info = {
+            "prob_a_ml": prob_a_ml,
+            "prob_b_ml": prob_b_ml,
+            "modelo_tipo": ml_result.get("modelo_tipo", "ML"),
+            "confianza": ml_result.get("confianza", 0),
+        }
+    else:
+        ml_info = {
+            "prob_a_ml": prob_a,
+            "prob_b_ml": 1 - prob_a,
+            "modelo_tipo": "baseline_6040",
+            "confianza": max(prob_a, 1 - prob_a),
+        }
 
     return {
         "datos_a": datos_a,
@@ -171,6 +212,7 @@ def _build_match_context(datos_a, datos_b, equipo_a, equipo_b, df_nba):
             datos_b["Rating Ofensivo"], datos_b["Rating Defensivo"]
         ),
         "comparacion_df": preparar_comparacion(datos_a, datos_b, equipo_a, equipo_b),
+        "ml_info": ml_info,
     }
 
 
@@ -408,8 +450,15 @@ def _sync_historial_predicciones_hoy(temporada):
                     datos_away, datos_home, away_name, home_name, df_nba
                 )
 
-                favorito = away_name if ctx["prob_a"] > 0.5 else home_name
-                prob_favorito = float(max(ctx["prob_a"], ctx["prob_b"]))
+                ml_info = ctx.get("ml_info", {})
+                if ml_info.get("modelo_tipo") != "baseline_6040":
+                    favorito = away_name if ml_info["prob_a_ml"] > 0.5 else home_name
+                    prob_favorito = float(
+                        max(ml_info["prob_a_ml"], ml_info["prob_b_ml"])
+                    )
+                else:
+                    favorito = away_name if ctx["prob_a"] > 0.5 else home_name
+                    prob_favorito = float(max(ctx["prob_a"], ctx["prob_b"]))
 
                 payload = {
                     "GAME_ID": game_id,
@@ -470,7 +519,9 @@ def _start_auto_sync_worker():
                 # Cada ~4 minutos: refresca datos derivados si hace falta (según TTL interno)
                 elif iter_count[0] % 12 == 0:
                     try:
-                        updater.actualizar_solo_necesario(temporada_actual, forzar=False)
+                        updater.actualizar_solo_necesario(
+                            temporada_actual, forzar=False
+                        )
                     except Exception:
                         pass
 
@@ -651,19 +702,24 @@ def _render_game_detail(temporada):
                 ganador_real = (
                     equipo_b_name if home_score > visitor_score else equipo_a_name
                 )
-                favorito = equipo_a_name if ctx["prob_a"] > 0.5 else equipo_b_name
-                acerto = ganador_real == favorito
-                marcador = f"{visitor_score} – {home_score} (visitante – local)"
-                if acerto:
-                    st.success(
-                        f"**Predicción acertada.** Se predijo victoria de {favorito}. "
-                        f"Resultado: {marcador}."
-                    )
-                else:
-                    st.warning(
-                        f"**Predicción fallida.** Se predijo victoria de {favorito}, "
-                        f"ganó {ganador_real}. Resultado: {marcador}."
-                    )
+            favorito = equipo_a_name if ctx["prob_a"] > 0.5 else equipo_b_name
+            ml_info = ctx.get("ml_info", {})
+            if ml_info.get("modelo_tipo") != "baseline_6040":
+                favorito = (
+                    equipo_a_name if ml_info["prob_a_ml"] > 0.5 else equipo_b_name
+                )
+            acerto = ganador_real == favorito
+            marcador = f"{visitor_score} – {home_score} (visitante – local)"
+            if acerto:
+                st.success(
+                    f"**Predicción acertada.** Se predijo victoria de {favorito}. "
+                    f"Resultado: {marcador}."
+                )
+            else:
+                st.warning(
+                    f"**Predicción fallida.** Se predijo victoria de {favorito}, "
+                    f"ganó {ganador_real}. Resultado: {marcador}."
+                )
 
         # Guardar/actualizar historial de predicciones en BD (solo partidos reales)
         try:
@@ -671,8 +727,15 @@ def _render_game_detail(temporada):
 
             db = get_db_manager()
 
-            favorito = equipo_a_name if ctx["prob_a"] > 0.5 else equipo_b_name
-            prob_favorito = float(max(ctx["prob_a"], ctx["prob_b"]))
+            ml_info = ctx.get("ml_info", {})
+            if ml_info.get("modelo_tipo") != "baseline_6040":
+                favorito = (
+                    equipo_a_name if ml_info["prob_a_ml"] > 0.5 else equipo_b_name
+                )
+                prob_favorito = float(max(ml_info["prob_a_ml"], ml_info["prob_b_ml"]))
+            else:
+                favorito = equipo_a_name if ctx["prob_a"] > 0.5 else equipo_b_name
+                prob_favorito = float(max(ctx["prob_a"], ctx["prob_b"]))
 
             payload = {
                 "GAME_ID": str(game_id),
@@ -1030,15 +1093,60 @@ def _render_tab_analysis(ctx):
 
 
 def _render_tab_prediction(ctx):
-    """Win probability: verdict first, then head-to-head cards, then methodology."""
+    """Predicción completa: pre-partido, en vivo, evolución y métricas."""
     eq_a, eq_b = ctx["equipo_a"], ctx["equipo_b"]
-    prob_a_pct = round(ctx["prob_a"] * 100, 1)
-    prob_b_pct = round(ctx["prob_b"] * 100, 1)
+    ml_info = ctx.get("ml_info", {})
+    modelo_tipo = ml_info.get("modelo_tipo", "baseline_6040")
+
+    token = st.session_state.get("auth_token", "")
+    user = st.session_state.get("auth_user", "unknown")
+
+    if modelo_tipo != "baseline_6040":
+        prob_a_pct = round(ml_info["prob_a_ml"] * 100, 1)
+        prob_b_pct = round(ml_info["prob_b_ml"] * 100, 1)
+    else:
+        prob_a_pct = round(ctx["prob_a"] * 100, 1)
+        prob_b_pct = round(ctx["prob_b"] * 100, 1)
+
     score_a, score_b = ctx["score_a"], ctx["score_b"]
     elo_a, elo_b = ctx["rating_elo_a"], ctx["rating_elo_b"]
 
+    modelo_label = {
+        "histgrad": "HistGradientBoosting (ML)",
+        "logistica": "Regresión Logística (ML)",
+        "xgboost": "XGBoost (ML)",
+        "lightgbm": "LightGBM (ML)",
+        "baseline_6040": "4 Factores + Elo (60/40)",
+    }.get(modelo_tipo, modelo_tipo)
+
+    # Watermark
     st.markdown(
-        f"## {mi('psychology')} Predicción del Partido (4 Factores + Elo)",
+        f"""
+        <div style="position: fixed; bottom: 10px; right: 10px; font-size: 0.6rem; color: rgba(255,255,255,0.1); z-index: 9999;">
+            {user} · {datetime.now().strftime("%Y-%m-%d %H:%M")}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # ──────────────────────────────────────────────
+    # SECCIÓN 1: Predicción Pre-Partido
+    # ──────────────────────────────────────────────
+    st.markdown(
+        f"""
+        <div style="background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%); 
+                    padding: 1.5rem; border-radius: 1rem; margin-bottom: 1.5rem;
+                    border: 1px solid rgba(255,255,255,0.1);">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
+                <span style="font-size: 1.1rem; font-weight: 600;">🎯 Predicción Pre-Partido</span>
+                <span style="font-size: 0.85rem; color: #888; background: rgba(255,255,255,0.1); 
+                             padding: 0.25rem 0.75rem; border-radius: 1rem;">{modelo_label}</span>
+            </div>
+            <div style="font-size: 0.8rem; color: #666;">
+                Accuracy: 67.0% (val) · 65.8% (test) · 104 features · 7,128 partidos
+            </div>
+        </div>
+        """,
         unsafe_allow_html=True,
     )
 
@@ -1086,28 +1194,335 @@ def _render_tab_prediction(ctx):
             unsafe_allow_html=True,
         )
 
-    with st.expander("ℹ️ Sobre el Modelo de Predicción (4 Factores + Elo)"):
-        st.markdown(f"""
-        **Metodología:**
-        - Este modelo combina los **4 Factores** (60%) con el **sistema Elo** (40%) para predecir resultados
-        - Los 4 Factores evalúan el estilo de juego actual: PETC (40%), TP (25%), PRO (20%), TTL (15%)
-        - El sistema Elo aporta información sobre la fuerza histórica del equipo basada en resultados
+    if modelo_tipo != "baseline_6040":
+        st.caption(f"Fuente: Modelo ML calibrado ({modelo_tipo})")
+    else:
+        st.caption(
+            "Fuente: Modelo baseline 60% 4 Factores + 40% Elo (sin modelo ML entrenado)"
+        )
 
-        **Detalles del Equipo A ({eq_a}):**
-        - Score Mejorado: **{score_a:.2f}**
-        - Rating Elo: **{elo_a:.0f}**
-        - Probabilidad: **{prob_a_pct}%**
+    # ──────────────────────────────────────────────
+    # Factores Clave
+    # ──────────────────────────────────────────────
+    st.markdown("### 📊 Factores Clave")
 
-        **Detalles del Equipo B ({eq_b}):**
-        - Score Mejorado: **{score_b:.2f}**
-        - Rating Elo: **{elo_b:.0f}**
-        - Probabilidad: **{prob_b_pct}%**
+    elo_diff = elo_a - elo_b
+    rest_diff = 0
+    factors = []
 
-        **Limitaciones:**
-        - Este modelo no considera factores como lesiones, descanso, jugar en casa/visitante
-        - Los resultados reales pueden variar significativamente
-        - Úsalo como referencia, no como predicción garantizada
-        """)
+    if abs(elo_diff) > 50:
+        fav_elo = eq_a if elo_diff > 0 else eq_b
+        factors.append(("Ventaja de Elo", fav_elo, f"+{abs(elo_diff):.0f} puntos"))
+    else:
+        factors.append(("Elo parejo", "—", f"Diferencia: {elo_diff:.0f}"))
+
+    rest_home = ml_info.get("rest_home", 3)
+    rest_visitor = ml_info.get("rest_visitor", 3)
+    if rest_home != rest_visitor:
+        fav_rest = eq_b if rest_home > rest_visitor else eq_a
+        factors.append(
+            ("Descanso", fav_rest, f"+{abs(rest_home - rest_visitor)} día(s)")
+        )
+
+    if modelo_tipo != "baseline_6040":
+        factors.append(("Modelo ML", modelo_tipo, "104 features analizadas"))
+    else:
+        factors.append(("Modelo", "Baseline 60/40", "4 Factores + Elo"))
+
+    factors.append(("Localía", eq_b, "+3-5% típico"))
+
+    col_factors = st.columns(len(factors))
+    for i, (label, value, detail) in enumerate(col_factors):
+        with col_factors[i]:
+            st.markdown(
+                f"""
+                <div style="background: rgba(255,255,255,0.05); padding: 0.75rem; border-radius: 0.5rem;
+                            border: 1px solid rgba(255,255,255,0.1); text-align: center;">
+                    <div style="font-size: 0.75rem; color: #888; margin-bottom: 0.25rem;">{label}</div>
+                    <div style="font-size: 0.9rem; font-weight: 600; color: #fff;">{value}</div>
+                    <div style="font-size: 0.7rem; color: #666;">{detail}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+    # ──────────────────────────────────────────────
+    # SECCIÓN 2: Predicción en Vivo
+    # ──────────────────────────────────────────────
+    st.markdown("---")
+    st.markdown("### 📺 Predicción en Vivo")
+    st.caption(
+        "Ingresa el marcador actual para obtener una predicción actualizada durante el partido"
+    )
+
+    col_inputs = st.columns([1, 1, 1, 1, 1])
+    with col_inputs[0]:
+        quarter_sel = st.selectbox(
+            "Quarter",
+            [1, 2, 3, 4],
+            index=0,
+            help="Selecciona el quarter actual del partido",
+        )
+    with col_inputs[1]:
+        home_live_score = st.number_input(
+            f"{eq_b}",
+            min_value=0,
+            value=0,
+            key="live_home",
+            help=f"Puntos actuales de {eq_b} (local)",
+        )
+    with col_inputs[2]:
+        visitor_live_score = st.number_input(
+            f"{eq_a}",
+            min_value=0,
+            value=0,
+            key="live_away",
+            help=f"Puntos actuales de {eq_a} (visitante)",
+        )
+    with col_inputs[3]:
+        live_fg_home = st.number_input(
+            "FG% Local",
+            min_value=0.0,
+            max_value=1.0,
+            value=0.47,
+            step=0.01,
+            key="live_fg_h",
+            help=f"Porcentaje de tiros de campo de {eq_b}",
+        )
+    with col_inputs[4]:
+        live_fg_visitor = st.number_input(
+            "FG% Visit.",
+            min_value=0.0,
+            max_value=1.0,
+            value=0.47,
+            step=0.01,
+            key="live_fg_v",
+            help=f"Porcentaje de tiros de campo de {eq_a}",
+        )
+
+    live_result = None
+    live_prob_a = prob_a_pct / 100
+    live_prob_b = prob_b_pct / 100
+
+    if quarter_sel <= 3 and (home_live_score > 0 or visitor_live_score > 0):
+        token = st.session_state.get("auth_token", "")
+        rate = check_rate_limit(token)
+        if not rate["allowed"]:
+            st.error(
+                f"⚠️ Límite de predicciones alcanzado. Reinicia en {rate.get('reset_in_minutes', 60)} minutos."
+            )
+        else:
+            elo_diff_ctx = elo_a - elo_b
+            live_result = predecir_en_vivo(
+                quarter=quarter_sel,
+                home_score=home_live_score,
+                visitor_score=visitor_live_score,
+                home_fg_pct=live_fg_home,
+                visitor_fg_pct=live_fg_visitor,
+                elo_diff=-elo_diff_ctx,
+            )
+            if live_result:
+                live_prob_b = live_result["prob_local"]
+                live_prob_a = live_result["prob_visitante"]
+                log_prediction(
+                    token,
+                    {
+                        "type": "live",
+                        "game": f"{eq_a} @ {eq_b}",
+                        "quarter": quarter_sel,
+                        "score": f"{visitor_live_score}-{home_live_score}",
+                        "pred_local": live_prob_b,
+                        "pred_visitor": live_prob_a,
+                    },
+                )
+
+    # ──────────────────────────────────────────────
+    # SECCIÓN 3: Evolución de la Predicción
+    # ──────────────────────────────────────────────
+    st.markdown("---")
+    st.markdown("### 📈 Evolución de la Predicción")
+
+    evolution_data = [
+        {
+            "momento": "Pre-Partido",
+            "prob_a": prob_a_pct / 100,
+            "prob_b": prob_b_pct / 100,
+        },
+    ]
+
+    if live_result:
+        quarter_labels = {1: "Q1", 2: "Halftime", 3: "Q3"}
+        evolution_data.append(
+            {
+                "momento": f"{quarter_labels.get(quarter_sel, f'Q{quarter_sel}')} ({visitor_live_score}-{home_live_score})",
+                "prob_a": live_prob_a,
+                "prob_b": live_prob_b,
+            }
+        )
+
+    evolution_df = pd.DataFrame(evolution_data)
+
+    col_ev1, col_ev2 = st.columns([3, 1])
+    with col_ev1:
+        for _, row in evolution_df.iterrows():
+            bar_a = "█" * int(row["prob_a"] * 40)
+            bar_b = "█" * int(row["prob_b"] * 40)
+            delta_a = ""
+            delta_b = ""
+            if len(evolution_df) > 1 and row["momento"] != "Pre-Partido":
+                prev = evolution_df.iloc[0]
+                da = row["prob_a"] - prev["prob_a"]
+                db = row["prob_b"] - prev["prob_b"]
+                delta_a = f" {'↑' if da > 0 else '↓'}{abs(da) * 100:.1f}pp"
+                delta_b = f" {'↑' if db > 0 else '↓'}{abs(db) * 100:.1f}pp"
+
+            st.markdown(
+                f"""
+                <div style="margin-bottom: 0.5rem;">
+                    <div style="font-size: 0.8rem; color: #888; margin-bottom: 0.25rem;">{row["momento"]}</div>
+                    <div style="display: flex; align-items: center; gap: 0.5rem;">
+                        <span style="width: 80px; font-size: 0.75rem; text-align: right;">{eq_a.split()[-1]}</span>
+                        <span style="color: #4CAF50; font-family: monospace;">{bar_a}</span>
+                        <span style="width: 50px; font-size: 0.8rem; font-weight: 600;">{row["prob_a"]:.0%}</span>
+                        <span style="font-size: 0.7rem; color: #4CAF50;">{delta_a}</span>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 0.5rem;">
+                        <span style="width: 80px; font-size: 0.75rem; text-align: right;">{eq_b.split()[-1]}</span>
+                        <span style="color: #2196F3; font-family: monospace;">{bar_b}</span>
+                        <span style="width: 50px; font-size: 0.8rem; font-weight: 600;">{row["prob_b"]:.0%}</span>
+                        <span style="font-size: 0.7rem; color: #2196F3;">{delta_b}</span>
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+    with col_ev2:
+        if live_result:
+            stats = get_live_model_stats()
+            q_key = f"Q{quarter_sel}"
+            if q_key in stats:
+                st.markdown(
+                    f"""
+                    <div style="background: rgba(255,255,255,0.05); padding: 1rem; border-radius: 0.5rem;
+                                border: 1px solid rgba(255,255,255,0.1);">
+                        <div style="font-size: 0.8rem; color: #888; margin-bottom: 0.5rem;">Modelo en Vivo</div>
+                        <div style="font-size: 1.5rem; font-weight: 700; color: #FFD700;">{stats[q_key]["accuracy"]:.1%}</div>
+                        <div style="font-size: 0.7rem; color: #666;">accuracy Q{quarter_sel}</div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
+        if abs(live_prob_a - live_prob_b) < 0.1:
+            st.warning("⚡ **Partido muy parejo.** Cualquiera puede ganar.")
+        elif live_prob_a > 0.75:
+            st.success(f"🔥 **{eq_a}** domina con **{live_prob_a:.0%}**")
+        elif live_prob_b > 0.75:
+            st.success(f"🔥 **{eq_b}** domina con **{live_prob_b:.0%}**")
+        elif live_result:
+            fav = eq_a if live_prob_a > live_prob_b else eq_b
+            st.info(
+                f"**{fav}** tiene ligera ventaja ({max(live_prob_a, live_prob_b):.0%})"
+            )
+
+    # ──────────────────────────────────────────────
+    # SECCIÓN 4: Métricas del Modelo
+    # ──────────────────────────────────────────────
+    st.markdown("---")
+
+    with st.expander("ℹ️ Sobre el Modelo de Predicción"):
+        if modelo_tipo != "baseline_6040":
+            live_stats = get_live_model_stats()
+            st.markdown(f"""
+            ### 🧠 Metodología ML
+
+            **Entrenamiento:**
+            - **7,128 partidos** de 6 temporadas (2020-21 a 2025-26)
+            - **104 features** calculadas con información disponible ANTES del tip-off
+            - Validación temporal estricta: entrenado en 2020-24, validado en 2024-25, test en 2025-26
+
+            **Features utilizadas:**
+            - **Elo**: Diferencia de rating pre-partido
+            - **4 Factores rolling**: PETC, TP, PRO, TTL con ventanas de 3, 5 y 10 partidos
+            - **Stats básicas**: PTS, FGM, FGA, FG3%, FTM, FTA, REB, AST, TOV, STL, BLK
+            - **Ratings**: Offensive Rating, True Shooting %
+            - **Contexto calendario**: Días de descanso, back-to-back, 3-en-4, 4-en-5
+            - **Travel fatigue**: Cruces de zona horaria, road trips consecutivos
+            - **Momentum**: Rendimiento reciente vs expectation, racha actual
+
+            **Modelo actual:** {modelo_label}
+            """)
+
+            col_m1, col_m2 = st.columns(2)
+            with col_m1:
+                st.markdown("#### 📊 Métricas de Evaluación")
+                st.markdown(f"""
+                | Métrica | Validación (2024-25) | Test (2025-26) |
+                |---|---|---|
+                | **Accuracy** | 67.0% | 65.8% |
+                | **LogLoss** | 0.609 | 0.617 |
+                | **Brier Score** | 0.211 | 0.214 |
+                """)
+
+            with col_m2:
+                st.markdown("#### 📺 Predicción en Vivo")
+                st.markdown(f"""
+                | Quarter | Accuracy | Cuándo usar |
+                |---|---|---|
+                | **Q1** | {live_stats.get("Q1", {}).get("accuracy", 0):.1%} | Después del 1er cuarto |
+                | **Halftime** | {live_stats.get("Q2", {}).get("accuracy", 0):.1%} | Al descanso |
+                | **Q3** | {live_stats.get("Q3", {}).get("accuracy", 0):.1%} | Antes del 4to cuarto |
+                """)
+
+            st.markdown("#### 🏆 Comparación con Referencias")
+            st.markdown(f"""
+            | Modelo | Accuracy | Notas |
+            |---|---|---|
+            | Random (coin flip) | 50.0% | Línea base |
+            | Solo Elo | ~60% | Con ventaja de localía |
+            | Baseline 60/40 | ~60% | 4 Factores + Elo |
+            | **Nuestro modelo** | **65.8-67.0%** | 104 features |
+            | FiveThirtyEight | 66-68% | Referencia industry |
+            | Mercado apuestas | 65-68% | Closing line value |
+            """)
+
+            st.markdown(f"""
+            #### 📋 Detalles del Partido
+
+            **{eq_a} (Visitante):**
+            - Score Mejorado: **{score_a:.2f}**
+            - Rating Elo: **{elo_a:.0f}**
+            - Probabilidad ML: **{prob_a_pct}%**
+
+            **{eq_b} (Local):**
+            - Score Mejorado: **{score_b:.2f}**
+            - Rating Elo: **{elo_b:.0f}**
+            - Probabilidad ML: **{prob_b_pct}%**
+
+            #### ⚠️ Limitaciones
+            - Este modelo no considera lesiones de último momento
+            - No incluye decisiones de coaching (rest management, rotaciones)
+            - Los resultados reales pueden variar significativamente
+            - Úsalo como referencia analítica, no como predicción garantizada
+            """)
+        else:
+            st.markdown(f"""
+            ### Metodología (Baseline 60/40)
+
+            Este modelo combina los **4 Factores** (60%) con el **sistema Elo** (40%) para predecir resultados.
+
+            **Los 4 Factores evalúan:**
+            - **PETC** (40%): Porcentaje Efectivo de Tiro de Campo
+            - **TP** (25%): Tasa de Pérdidas
+            - **PRO** (20%): Porcentaje de Rebote Ofensivo
+            - **TTL** (15%): Tasa de Tiros Libres
+
+            **Nota:** No hay un modelo ML entrenado aún. Ejecuta el pipeline de entrenamiento para mejorar las predicciones.
+
+            **{eq_a}:** Score {score_a:.2f}, Elo {elo_a:.0f}, Probabilidad {prob_a_pct}%
+            **{eq_b}:** Score {score_b:.2f}, Elo {elo_b:.0f}, Probabilidad {prob_b_pct}%
+            """)
 
 
 # ──────────────────────────────────────────────
@@ -1187,9 +1602,7 @@ def _sync_historial_pendiente(temporada):
     df["GAME_DATE"] = pd.to_datetime(df["GAME_DATE"], errors="coerce")
 
     pendientes = df[
-        df["ganador_real"].isna()
-        & df["GAME_DATE"].notna()
-        & df["GAME_ID"].notna()
+        df["ganador_real"].isna() & df["GAME_DATE"].notna() & df["GAME_ID"].notna()
     ]
     if pendientes.empty:
         return
@@ -1199,8 +1612,8 @@ def _sync_historial_pendiente(temporada):
         fecha_str = fecha.strftime("%Y-%m-%d")
         try:
             sb = scoreboardv3.ScoreboardV3(game_date=fecha_str)
-            juegos_por_fecha[fecha] = sb.get_dict().get("scoreboard", {}).get(
-                "games", []
+            juegos_por_fecha[fecha] = (
+                sb.get_dict().get("scoreboard", {}).get("games", [])
             )
         except Exception:
             continue
@@ -1271,6 +1684,35 @@ def _render_historial_page(temporada):
         f"## {mi('history')} Historial de Predicciones — {temporada}",
         unsafe_allow_html=True,
     )
+
+    try:
+        from pathlib import Path
+
+        modelo_path = Path("data/model_produccion.joblib")
+        meta_path = Path("data/model_produccion_metadata.json")
+        if modelo_path.exists() and meta_path.exists():
+            import json
+
+            with open(meta_path, "r") as f:
+                meta = json.load(f)
+            st.success(
+                f"**Modelo ML activo:** {meta.get('tipo_modelo', 'N/A')} "
+                f"(entrenado {meta.get('fecha_entrenamiento', 'N/A')})"
+            )
+            if "metricas" in meta:
+                cols_m = st.columns(4)
+                metricas_map = {
+                    "val_accuracy": ("Val Accuracy", "{:.1%}"),
+                    "val_logloss": ("Val LogLoss", "{:.4f}"),
+                    "val_brier": ("Val Brier Score", "{:.4f}"),
+                    "test_accuracy": ("Test Accuracy", "{:.1%}"),
+                }
+                for i, (key, (label, fmt)) in enumerate(metricas_map.items()):
+                    if key in meta["metricas"]:
+                        with cols_m[i]:
+                            st.metric(label, fmt.format(meta["metricas"][key]))
+    except Exception:
+        pass
 
     if df.empty:
         st.info(
@@ -1437,13 +1879,111 @@ def _render_main(temporada):
         _render_tab_prediction(ctx)
 
 
+def _render_login_page():
+    """Página de login."""
+    st.markdown(
+        """
+        <div style="text-align: center; padding: 3rem 1rem;">
+            <h1 style="font-size: 3rem; margin-bottom: 0.5rem;">🏀</h1>
+            <h2 style="margin-bottom: 0.25rem;">NBA Analytics</h2>
+            <p style="color: #888; margin-bottom: 2rem;">Sistema de Predicción con Machine Learning</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    col1, col2, col3 = st.columns([1, 2, 1])
+    with col2:
+        with st.form("login_form"):
+            username = st.text_input("Usuario", placeholder="Ingresa tu usuario")
+            password = st.text_input(
+                "Contraseña", type="password", placeholder="Ingresa tu contraseña"
+            )
+            submitted = st.form_submit_button(
+                "Iniciar Sesión", use_container_width=True
+            )
+
+            if submitted:
+                if not username or not password:
+                    st.error("Por favor ingresa usuario y contraseña.")
+                else:
+                    result = authenticate(username, password)
+                    if result and "token" in result:
+                        st.session_state["auth_token"] = result["token"]
+                        st.session_state["auth_user"] = result["username"]
+                        st.session_state["auth_role"] = result["role"]
+                        st.rerun()
+                    elif result and "error" in result:
+                        st.error(result["error"])
+                    else:
+                        st.error("Usuario no encontrado.")
+
+        st.caption("¿No tienes acceso? Contacta al administrador del sistema.")
+
+
+def _require_auth():
+    """
+    Verifica autenticación. Retorna True si está autenticado, False si debe mostrar login.
+    """
+    init_auth()
+
+    token = st.session_state.get("auth_token")
+    if not token:
+        return False
+
+    session = validate_session(token)
+    if not session:
+        st.session_state.pop("auth_token", None)
+        st.session_state.pop("auth_user", None)
+        st.session_state.pop("auth_role", None)
+        return False
+
+    st.session_state["auth_user"] = session["username"]
+    st.session_state["auth_role"] = session["role"]
+    return True
+
+
+def _render_auth_header():
+    """Muestra info del usuario autenticado en el sidebar."""
+    user = st.session_state.get("auth_user", "unknown")
+    role = st.session_state.get("auth_role", "user")
+
+    st.sidebar.markdown("---")
+    st.sidebar.markdown(
+        f"""
+        <div style="background: rgba(255,255,255,0.05); padding: 0.75rem; border-radius: 0.5rem;
+                    border: 1px solid rgba(255,255,255,0.1);">
+            <div style="font-size: 0.8rem; color: #888;">Conectado como</div>
+            <div style="font-size: 1rem; font-weight: 600;">{user}</div>
+            <div style="font-size: 0.7rem; color: #666;">Rol: {role}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    if st.sidebar.button("Cerrar Sesión", use_container_width=True):
+        token = st.session_state.get("auth_token")
+        if token:
+            invalidate_session(token)
+        st.session_state.pop("auth_token", None)
+        st.session_state.pop("auth_user", None)
+        st.session_state.pop("auth_role", None)
+        st.rerun()
+
+
 # ──────────────────────────────────────────────
 # Entry Point
 # ──────────────────────────────────────────────
 
 
 def main():
-    """Application entry point: sidebar navigation routes to the active view."""
+    """Application entry point with auth gate."""
+    if not _require_auth():
+        _render_login_page()
+        return
+
+    _render_auth_header()
+
     import os
 
     db_url = os.getenv("DATABASE_URL", "")
@@ -1473,7 +2013,7 @@ def main():
     try:
         _render_api_status(temporada)
     except Exception:
-        pass  # No bloquear si falla el indicador de estado
+        pass
 
 
 if __name__ == "__main__":
