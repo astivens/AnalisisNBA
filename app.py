@@ -947,17 +947,17 @@ def _pred_mini_bar(prob_away: float, short_away: str, short_home: str) -> str:
     prob_home = 1 - prob_away
     pct_a = prob_away * 100
     pct_h = prob_home * 100
-    col_a = "#1e4fa3" if pct_a >= pct_h else "#1a2540"
-    col_h = "#1e4fa3" if pct_h > pct_a else "#1a2540"
+    col_a = "#2563eb" if pct_a >= pct_h else "#1e2a45"
+    col_h = "#2563eb" if pct_h > pct_a else "#1e2a45"
     return (
-        f'<div style="display:flex;border-radius:5px;overflow:hidden;height:22px;'
-        f'margin:0.4rem 0 0.25rem 0;border:1px solid rgba(255,255,255,0.08);">'
+        f'<div style="display:flex;border-radius:6px;overflow:hidden;height:26px;'
+        f'margin:0.5rem 0 0.3rem;border:1px solid rgba(255,255,255,0.1);">'
         f'<div style="width:{pct_a:.0f}%;background:{col_a};display:flex;'
-        f'align-items:center;padding:0 6px;font-size:0.7rem;font-weight:700;color:rgba(255,255,255,0.9);">'
-        f'{short_away} {pct_a:.0f}%</div>'
+        f'align-items:center;padding:0 8px;font-size:0.75rem;font-weight:700;color:rgba(255,255,255,0.95);">'
+        f'{short_away}&nbsp;{pct_a:.0f}%</div>'
         f'<div style="width:{pct_h:.0f}%;background:{col_h};display:flex;'
-        f'align-items:center;justify-content:flex-end;padding:0 6px;font-size:0.7rem;'
-        f'font-weight:700;color:rgba(255,255,255,0.9);">{pct_h:.0f}% {short_home}</div>'
+        f'align-items:center;justify-content:flex-end;padding:0 8px;font-size:0.75rem;'
+        f'font-weight:700;color:rgba(255,255,255,0.95);">{pct_h:.0f}%&nbsp;{short_home}</div>'
         f'</div>'
     )
 
@@ -1065,12 +1065,34 @@ def _render_todays_games_page(temporada):
             unsafe_allow_html=True,
         )
 
-    # ── Paso 2: datos de equipos y caché de predicciones ──────────────────────
+    # ── Paso 2: datos de equipos (síncrono; JSON local es <100ms) ─────────────
     _df_key = f"df_nba_{temporada}"
-    # Predicciones se cachean por día; se recalculan si la fecha cambia
     _pred_key = f"pred_cache_{fecha_hoy}"
+
+    if _df_key not in st.session_state:
+        try:
+            _raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
+            if not _raw.empty:
+                _proc = procesar_datos_nba(_raw)
+                _proc = agregar_ratings_elo(_proc, temporada=temporada)
+                st.session_state[_df_key] = _proc
+        except Exception:
+            pass
+
     df_nba: pd.DataFrame = st.session_state.get(_df_key, pd.DataFrame())
     equipos_set: set = set(df_nba["Equipo"].tolist()) if not df_nba.empty else set()
+
+    # ── Precalcular todas las predicciones del día si no están en caché ────────
+    _pred_key = f"pred_cache_{fecha_hoy}"
+    if _pred_key not in st.session_state and not df_nba.empty:
+        _preds: dict = {}
+        for _j in juegos:
+            if _j.get("gameStatus") != 2:
+                _p = _computar_pred_card(_j, df_nba, equipos_set)
+                if _p["pred_disponible"]:
+                    _preds[_j.get("gameId")] = _p
+        st.session_state[_pred_key] = _preds
+
     pred_cache: dict = st.session_state.get(_pred_key, {})
 
     try:
@@ -1220,20 +1242,23 @@ def _render_todays_games_page(temporada):
                             )
                             badge_model += delta_txt
 
+                    _pred_label = (
+                        f'<div style="font-size:0.7rem;color:#888;margin-top:0.3rem;">'
+                        f'Predicción{badge_model}</div>'
+                    ) if pred_disponible else ""
                     st.markdown(
-                        f'<div style="background:rgba(255,255,255,0.04);border:1px solid '
-                        f'rgba(255,255,255,0.09);border-radius:12px;padding:0.9rem 1rem 0.7rem;">'
+                        f'<div style="background:rgba(255,255,255,0.05);border:1px solid '
+                        f'rgba(255,255,255,0.11);border-radius:14px;padding:1.1rem 1.2rem 0.95rem;">'
                         f'<div style="display:flex;justify-content:space-between;align-items:center;'
-                        f'margin-bottom:0.5rem;">{badge_html}</div>'
+                        f'margin-bottom:0.65rem;">{badge_html}</div>'
                         f'<div style="display:flex;justify-content:space-between;align-items:center;'
-                        f'margin:0.3rem 0;">'
-                        f'<span style="font-weight:700;font-size:0.95rem;">{vis}</span>'
+                        f'margin:0.4rem 0 0.5rem;">'
+                        f'<span style="font-weight:700;font-size:1.05rem;letter-spacing:0.01em;">{vis}</span>'
                         f'{score_display}'
-                        f'<span style="font-weight:700;font-size:0.95rem;">{loc}</span>'
+                        f'<span style="font-weight:700;font-size:1.05rem;letter-spacing:0.01em;">{loc}</span>'
                         f'</div>'
                         f'{bar_html}'
-                        f'<div style="font-size:0.62rem;color:#666;margin-top:0.1rem;">'
-                        f'Predicción{badge_model}</div>'
+                        f'{_pred_label}'
                         f'</div>',
                         unsafe_allow_html=True,
                     )
@@ -1250,27 +1275,6 @@ def _render_todays_games_page(temporada):
     except Exception as e:
         st.error(f"Error al renderizar partidos: {e}")
 
-    # ── Carga diferida: si no hay df_nba, calcularlo y precalentar predicciones ─
-    if _df_key not in st.session_state:
-        with st.spinner("Cargando predicciones…"):
-            try:
-                df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
-                if not df_nba_raw.empty:
-                    _df_proc = procesar_datos_nba(df_nba_raw)
-                    _df_proc = agregar_ratings_elo(_df_proc, temporada=temporada)
-                    st.session_state[_df_key] = _df_proc
-                    # Precalcular todas las predicciones no-live de una vez
-                    _eq_set = set(_df_proc["Equipo"].tolist())
-                    _preds: dict = {}
-                    for _j in juegos:
-                        if _j.get("gameStatus") != 2:
-                            _p = _computar_pred_card(_j, _df_proc, _eq_set)
-                            if _p["pred_disponible"]:
-                                _preds[_j.get("gameId")] = _p
-                    st.session_state[_pred_key] = _preds
-                    st.rerun()
-            except Exception:
-                pass
 
 
 # ──────────────────────────────────────────────
