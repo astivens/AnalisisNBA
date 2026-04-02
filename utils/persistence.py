@@ -10,8 +10,9 @@ from datetime import datetime
 from pathlib import Path
 
 
-# Directorio base para datos persistentes
-DATA_DIR = Path('data')
+# Directorio base — ruta absoluta relativa a este archivo para que funcione
+# independientemente del directorio de trabajo (Railway, local, etc.)
+DATA_DIR = Path(__file__).resolve().parent.parent / 'data'
 DATA_DIR.mkdir(exist_ok=True)
 
 

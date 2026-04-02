@@ -1065,34 +1065,11 @@ def _render_todays_games_page(temporada):
             unsafe_allow_html=True,
         )
 
-    # ── Paso 2: datos de equipos (síncrono; JSON local es <100ms) ─────────────
+    # ── Paso 2: datos de equipos desde session_state (sin bloquear los cards) ──
     _df_key = f"df_nba_{temporada}"
     _pred_key = f"pred_cache_{fecha_hoy}"
-
-    if _df_key not in st.session_state:
-        try:
-            _raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
-            if not _raw.empty:
-                _proc = procesar_datos_nba(_raw)
-                _proc = agregar_ratings_elo(_proc, temporada=temporada)
-                st.session_state[_df_key] = _proc
-        except Exception:
-            pass
-
     df_nba: pd.DataFrame = st.session_state.get(_df_key, pd.DataFrame())
     equipos_set: set = set(df_nba["Equipo"].tolist()) if not df_nba.empty else set()
-
-    # ── Precalcular todas las predicciones del día si no están en caché ────────
-    _pred_key = f"pred_cache_{fecha_hoy}"
-    if _pred_key not in st.session_state and not df_nba.empty:
-        _preds: dict = {}
-        for _j in juegos:
-            if _j.get("gameStatus") != 2:
-                _p = _computar_pred_card(_j, df_nba, equipos_set)
-                if _p["pred_disponible"]:
-                    _preds[_j.get("gameId")] = _p
-        st.session_state[_pred_key] = _preds
-
     pred_cache: dict = st.session_state.get(_pred_key, {})
 
     try:
@@ -1274,6 +1251,31 @@ def _render_todays_games_page(temporada):
 
     except Exception as e:
         st.error(f"Error al renderizar partidos: {e}")
+
+    # ── Carga de datos en background (aparece debajo de los cards) ─────────────
+    # Si df_nba ya está en session_state este bloque no se ejecuta (instant).
+    # Si es primera visita: los cards ya se mostraron arriba; este spinner es
+    # la única demora visible y solo ocurre una vez por sesión.
+    if _df_key not in st.session_state:
+        with st.spinner("Calculando predicciones…"):
+            try:
+                _raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
+                if not _raw.empty:
+                    _proc = procesar_datos_nba(_raw)
+                    _proc = agregar_ratings_elo(_proc, temporada=temporada)
+                    st.session_state[_df_key] = _proc
+                    # Precalcular predicciones de todos los juegos no-live
+                    _eq_set = set(_proc["Equipo"].tolist())
+                    _preds: dict = {}
+                    for _j in juegos:
+                        if _j.get("gameStatus") != 2:
+                            _p = _computar_pred_card(_j, _proc, _eq_set)
+                            if _p["pred_disponible"]:
+                                _preds[_j.get("gameId")] = _p
+                    st.session_state[_pred_key] = _preds
+                    st.rerun()  # solo ocurre UNA VEZ: re-dibuja con predicciones
+            except Exception:
+                pass
 
 
 
