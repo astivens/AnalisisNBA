@@ -1050,12 +1050,24 @@ def _render_todays_games_page(temporada):
                         d_home = df_nba[df_nba["Equipo"] == home_full].iloc[0]
                         _elo_a = _get_elo_rating(d_away)
                         _elo_h = _get_elo_rating(d_home)
-                        pred_prob_away = predecir_probabilidad_cuatro_factores_elo(
-                            calcular_cuatro_factores_equipo(d_away, df_nba),
-                            calcular_cuatro_factores_equipo(d_home, df_nba),
-                            _elo_a,
-                            _elo_h,
+                        # Intentar ML primero (sin historial, ~50ms, 65.8% acc)
+                        _ml = predecir_ml(
+                            home_team=home_full,
+                            visitor_team=away_full,
+                            elo_home=_elo_h,
+                            elo_visitor=_elo_a,
                         )
+                        if _ml is not None:
+                            pred_prob_away = _ml["prob_visitante"]
+                            pred_is_ml = True
+                        else:
+                            # Fallback 4F+Elo
+                            pred_prob_away = predecir_probabilidad_cuatro_factores_elo(
+                                calcular_cuatro_factores_equipo(d_away, df_nba),
+                                calcular_cuatro_factores_equipo(d_home, df_nba),
+                                _elo_a,
+                                _elo_h,
+                            )
                         pred_favorito = away_full if pred_prob_away > 0.5 else home_full
                         pred_disponible = True
                     except Exception:
