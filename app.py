@@ -1036,32 +1036,32 @@ def _render_todays_games_page(temporada):
                 if not away_full and away.get("teamTricode"):
                     away_full = _TRICODE_TO_NAME.get(away["teamTricode"], away["teamTricode"])
 
-                # ── Calcular predicción pre-partido ──────────────────────────
+                # ── Predicción ligera (4F+Elo, puro cálculo, sin DB/ML) ──────
                 pred_prob_away = 0.5
                 pred_favorito = ""
                 pred_disponible = False
                 pred_is_ml = False
+                _elo_a = 1500
+                _elo_h = 1500
 
                 if not df_nba.empty and home_full in equipos_set and away_full in equipos_set:
                     try:
                         d_away = df_nba[df_nba["Equipo"] == away_full].iloc[0]
                         d_home = df_nba[df_nba["Equipo"] == home_full].iloc[0]
-                        ctx_mini = _build_match_context(
-                            d_away, d_home, away_full, home_full, df_nba,
-                            temporada=temporada,
+                        _elo_a = _get_elo_rating(d_away)
+                        _elo_h = _get_elo_rating(d_home)
+                        pred_prob_away = predecir_probabilidad_cuatro_factores_elo(
+                            calcular_cuatro_factores_equipo(d_away, df_nba),
+                            calcular_cuatro_factores_equipo(d_home, df_nba),
+                            _elo_a,
+                            _elo_h,
                         )
-                        ml_info = ctx_mini.get("ml_info", {})
-                        pred_is_ml = ml_info.get("modelo_tipo", "baseline_6040") != "baseline_6040"
-                        if pred_is_ml:
-                            pred_prob_away = ml_info["prob_a_ml"]
-                        else:
-                            pred_prob_away = ctx_mini["prob_a"]
                         pred_favorito = away_full if pred_prob_away > 0.5 else home_full
                         pred_disponible = True
                     except Exception:
                         pass
 
-                # ── Obtener stats en vivo si game_status == 2 ────────────────
+                # ── Stats en vivo (solo si el partido está en curso) ──────────
                 live_data = None
                 if game_status == 2 and game_id:
                     try:
@@ -1072,15 +1072,13 @@ def _render_todays_games_page(temporada):
                 live_prob_away = pred_prob_away
                 if live_data and live_data.get("period", 0) > 0:
                     try:
-                        elo_a = _get_elo_rating(df_nba[df_nba["Equipo"] == away_full].iloc[0]) if away_full in equipos_set else 1500
-                        elo_h = _get_elo_rating(df_nba[df_nba["Equipo"] == home_full].iloc[0]) if home_full in equipos_set else 1500
                         live_res = predecir_en_vivo(
                             quarter=live_data["period"],
                             home_score=int(live_data["home"]["score"]),
                             visitor_score=int(live_data["visitor"]["score"]),
                             home_fg_pct=float(live_data["home"]["fg_pct"]),
                             visitor_fg_pct=float(live_data["visitor"]["fg_pct"]),
-                            elo_diff=-(elo_a - elo_h),
+                            elo_diff=-(_elo_a - _elo_h),
                         )
                         if live_res:
                             live_prob_away = live_res["prob_visitante"]
