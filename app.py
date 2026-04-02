@@ -962,6 +962,63 @@ def _pred_mini_bar(prob_away: float, short_away: str, short_home: str) -> str:
     )
 
 
+def _computar_pred_card(juego: dict, df_nba: pd.DataFrame, equipos_set: set) -> dict:
+    """
+    Calcula la predicción pre-partido para una tarjeta.
+    Retorna dict con pred_prob_away, pred_favorito, pred_is_ml, pred_disponible.
+    No cachea; el llamador decide si guardar en session_state.
+    """
+    home = juego.get("homeTeam", {})
+    away = juego.get("awayTeam", {})
+    home_full = f"{home.get('teamCity','')} {home.get('teamName','')}".strip()
+    away_full = f"{away.get('teamCity','')} {away.get('teamName','')}".strip()
+    if not home_full and home.get("teamTricode"):
+        home_full = _TRICODE_TO_NAME.get(home["teamTricode"], home["teamTricode"])
+    if not away_full and away.get("teamTricode"):
+        away_full = _TRICODE_TO_NAME.get(away["teamTricode"], away["teamTricode"])
+
+    result = {
+        "pred_prob_away": 0.5,
+        "pred_favorito": "",
+        "pred_is_ml": False,
+        "pred_disponible": False,
+        "home_full": home_full,
+        "away_full": away_full,
+    }
+
+    if df_nba.empty or home_full not in equipos_set or away_full not in equipos_set:
+        return result
+
+    try:
+        d_away = df_nba[df_nba["Equipo"] == away_full].iloc[0]
+        d_home = df_nba[df_nba["Equipo"] == home_full].iloc[0]
+        elo_a = _get_elo_rating(d_away)
+        elo_h = _get_elo_rating(d_home)
+        ml = predecir_ml(home_team=home_full, visitor_team=away_full,
+                         elo_home=elo_h, elo_visitor=elo_a)
+        if ml is not None:
+            prob_away = ml["prob_visitante"]
+            is_ml = True
+        else:
+            prob_away = predecir_probabilidad_cuatro_factores_elo(
+                calcular_cuatro_factores_equipo(d_away, df_nba),
+                calcular_cuatro_factores_equipo(d_home, df_nba),
+                elo_a, elo_h,
+            )
+            is_ml = False
+        result.update({
+            "pred_prob_away": prob_away,
+            "pred_favorito": away_full if prob_away > 0.5 else home_full,
+            "pred_is_ml": is_ml,
+            "pred_disponible": True,
+            "_elo_a": elo_a,
+            "_elo_h": elo_h,
+        })
+    except Exception:
+        pass
+    return result
+
+
 def _render_todays_games_page(temporada):
     """Render today's NBA games as enriched prediction cards."""
     if "partido_seleccionado" in st.session_state:
@@ -972,6 +1029,7 @@ def _render_todays_games_page(temporada):
         st_autorefresh(interval=30000, limit=None, key="partidos_refresh")
 
     hoy = datetime.now()
+    fecha_hoy = hoy.strftime("%Y-%m-%d")
     fecha_fmt = (
         f"{_DIAS[hoy.weekday()]}, {hoy.day} de {_MESES[hoy.month - 1]} {hoy.year}"
     )
@@ -982,7 +1040,7 @@ def _render_todays_games_page(temporada):
     )
     st.caption(fecha_fmt)
 
-    # ── Paso 1: cargar scoreboard (CDN, rápido) ────────────────────────────────
+    # ── Paso 1: scoreboard (CDN, <1s) ─────────────────────────────────────────
     juegos = []
     placeholder = st.empty()
     try:
@@ -1007,10 +1065,13 @@ def _render_todays_games_page(temporada):
             unsafe_allow_html=True,
         )
 
-    # ── Paso 2: datos de equipos (cacheados en session_state para no bloquear) ──
+    # ── Paso 2: datos de equipos y caché de predicciones ──────────────────────
     _df_key = f"df_nba_{temporada}"
+    # Predicciones se cachean por día; se recalculan si la fecha cambia
+    _pred_key = f"pred_cache_{fecha_hoy}"
     df_nba: pd.DataFrame = st.session_state.get(_df_key, pd.DataFrame())
     equipos_set: set = set(df_nba["Equipo"].tolist()) if not df_nba.empty else set()
+    pred_cache: dict = st.session_state.get(_pred_key, {})
 
     try:
 
@@ -1029,49 +1090,39 @@ def _render_todays_games_page(temporada):
                 game_status = juego.get("gameStatus", 1)
                 status_text = juego.get("gameStatusText", "")
 
-                home_full = f"{home.get('teamCity','')} {home.get('teamName','')}".strip()
-                away_full = f"{away.get('teamCity','')} {away.get('teamName','')}".strip()
-                if not home_full and home.get("teamTricode"):
-                    home_full = _TRICODE_TO_NAME.get(home["teamTricode"], home["teamTricode"])
-                if not away_full and away.get("teamTricode"):
-                    away_full = _TRICODE_TO_NAME.get(away["teamTricode"], away["teamTricode"])
-
-                # ── Predicción ligera (4F+Elo, puro cálculo, sin DB/ML) ──────
-                pred_prob_away = 0.5
-                pred_favorito = ""
-                pred_disponible = False
-                pred_is_ml = False
+                # ── Predicción pre-partido: leer caché o calcular una vez ────
                 _elo_a = 1500
                 _elo_h = 1500
 
-                if not df_nba.empty and home_full in equipos_set and away_full in equipos_set:
-                    try:
-                        d_away = df_nba[df_nba["Equipo"] == away_full].iloc[0]
-                        d_home = df_nba[df_nba["Equipo"] == home_full].iloc[0]
-                        _elo_a = _get_elo_rating(d_away)
-                        _elo_h = _get_elo_rating(d_home)
-                        # Intentar ML primero (sin historial, ~50ms, 65.8% acc)
-                        _ml = predecir_ml(
-                            home_team=home_full,
-                            visitor_team=away_full,
-                            elo_home=_elo_h,
-                            elo_visitor=_elo_a,
-                        )
-                        if _ml is not None:
-                            pred_prob_away = _ml["prob_visitante"]
-                            pred_is_ml = True
-                        else:
-                            # Fallback 4F+Elo
-                            pred_prob_away = predecir_probabilidad_cuatro_factores_elo(
-                                calcular_cuatro_factores_equipo(d_away, df_nba),
-                                calcular_cuatro_factores_equipo(d_home, df_nba),
-                                _elo_a,
-                                _elo_h,
-                            )
-                        pred_favorito = away_full if pred_prob_away > 0.5 else home_full
-                        pred_disponible = True
-                    except Exception:
-                        pass
+                if game_status != 2 and game_id in pred_cache:
+                    # Usar valores precalculados (no cambian hasta el día siguiente)
+                    _pc = pred_cache[game_id]
+                    home_full = _pc.get("home_full") or f"{home.get('teamCity','')} {home.get('teamName','')}".strip()
+                    away_full = _pc.get("away_full") or f"{away.get('teamCity','')} {away.get('teamName','')}".strip()
+                    pred_prob_away = _pc["pred_prob_away"]
+                    pred_favorito = _pc["pred_favorito"]
+                    pred_is_ml = _pc["pred_is_ml"]
+                    pred_disponible = _pc["pred_disponible"]
+                    _elo_a = _pc.get("_elo_a", 1500)
+                    _elo_h = _pc.get("_elo_h", 1500)
+                else:
+                    home_full = f"{home.get('teamCity','')} {home.get('teamName','')}".strip()
+                    away_full = f"{away.get('teamCity','')} {away.get('teamName','')}".strip()
+                    if not home_full and home.get("teamTricode"):
+                        home_full = _TRICODE_TO_NAME.get(home["teamTricode"], home["teamTricode"])
+                    if not away_full and away.get("teamTricode"):
+                        away_full = _TRICODE_TO_NAME.get(away["teamTricode"], away["teamTricode"])
+                    # Calcular y guardar en caché si no es live
+                    _p = _computar_pred_card(juego, df_nba, equipos_set)
+                    pred_prob_away = _p["pred_prob_away"]
+                    pred_favorito = _p["pred_favorito"]
+                    pred_is_ml = _p["pred_is_ml"]
+                    pred_disponible = _p["pred_disponible"]
+                    _elo_a = _p.get("_elo_a", 1500)
+                    _elo_h = _p.get("_elo_h", 1500)
+                    if game_status != 2 and pred_disponible:
+                        pred_cache[game_id] = _p
+                        st.session_state[_pred_key] = pred_cache
 
                 # ── Stats en vivo (solo si el partido está en curso) ──────────
                 live_data = None
@@ -1199,18 +1250,27 @@ def _render_todays_games_page(temporada):
     except Exception as e:
         st.error(f"Error al renderizar partidos: {e}")
 
-    # ── Carga diferida de datos de equipo (no bloquea el render inicial) ───────
+    # ── Carga diferida: si no hay df_nba, calcularlo y precalentar predicciones ─
     if _df_key not in st.session_state:
-        with st.spinner("Cargando datos de predicción…"):
+        with st.spinner("Cargando predicciones…"):
             try:
                 df_nba_raw = obtener_datos_nba(temporada=temporada, usar_persistencia=True)
                 if not df_nba_raw.empty:
                     _df_proc = procesar_datos_nba(df_nba_raw)
                     _df_proc = agregar_ratings_elo(_df_proc, temporada=temporada)
                     st.session_state[_df_key] = _df_proc
+                    # Precalcular todas las predicciones no-live de una vez
+                    _eq_set = set(_df_proc["Equipo"].tolist())
+                    _preds: dict = {}
+                    for _j in juegos:
+                        if _j.get("gameStatus") != 2:
+                            _p = _computar_pred_card(_j, _df_proc, _eq_set)
+                            if _p["pred_disponible"]:
+                                _preds[_j.get("gameId")] = _p
+                    st.session_state[_pred_key] = _preds
                     st.rerun()
             except Exception:
-                pass  # predicciones no críticas
+                pass
 
 
 # ──────────────────────────────────────────────
