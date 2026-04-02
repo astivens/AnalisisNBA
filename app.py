@@ -1644,26 +1644,26 @@ def _render_tab_analisis_visual(ctx):
 # ──────────────────────────────────────────────
 
 
-def _prob_bar_html(label_a, prob_a, label_b, prob_b, height="48px"):
+def _prob_bar_html(label_a, prob_a, label_b, prob_b, height="56px"):
     """Barra de probabilidad horizontal bicolor para dos equipos."""
-    col_a = "#1e4fa3" if prob_a >= prob_b else "#2a2a3a"
-    col_b = "#1e4fa3" if prob_b > prob_a else "#2a2a3a"
-    txt_a = "rgba(255,255,255,0.95)" if prob_a >= prob_b else "rgba(255,255,255,0.55)"
-    txt_b = "rgba(255,255,255,0.95)" if prob_b > prob_a else "rgba(255,255,255,0.55)"
+    col_a = "#2563eb" if prob_a >= prob_b else "#1e2a45"
+    col_b = "#2563eb" if prob_b > prob_a else "#1e2a45"
+    txt_a = "rgba(255,255,255,0.97)" if prob_a >= prob_b else "rgba(255,255,255,0.45)"
+    txt_b = "rgba(255,255,255,0.97)" if prob_b > prob_a else "rgba(255,255,255,0.45)"
     short_a = label_a.split()[-1]
     short_b = label_b.split()[-1]
     return f"""
-    <div style="border-radius:8px;overflow:hidden;height:{height};display:flex;
-                border:1px solid rgba(255,255,255,0.12);margin:0.4rem 0 0.6rem 0;">
+    <div style="border-radius:10px;overflow:hidden;height:{height};display:flex;
+                border:1px solid rgba(255,255,255,0.14);margin:0.5rem 0 0.7rem 0;">
       <div style="width:{prob_a:.1f}%;background:{col_a};display:flex;align-items:center;
-                  padding:0 14px;transition:width 0.4s;">
-        <span style="color:{txt_a};font-weight:700;font-size:1rem;white-space:nowrap;">
+                  padding:0 18px;transition:width 0.4s;">
+        <span style="color:{txt_a};font-weight:700;font-size:1.15rem;white-space:nowrap;">
           {short_a} &nbsp; {prob_a:.1f}%
         </span>
       </div>
       <div style="width:{prob_b:.1f}%;background:{col_b};display:flex;align-items:center;
-                  justify-content:flex-end;padding:0 14px;transition:width 0.4s;">
-        <span style="color:{txt_b};font-weight:700;font-size:1rem;white-space:nowrap;">
+                  justify-content:flex-end;padding:0 18px;transition:width 0.4s;">
+        <span style="color:{txt_b};font-weight:700;font-size:1.15rem;white-space:nowrap;">
           {prob_b:.1f}% &nbsp; {short_b}
         </span>
       </div>
@@ -1763,61 +1763,92 @@ def _render_tab_prediction(ctx):
     )
 
     # ──────────────────────────────────────────────
-    # SECCIÓN 2: Factores Clave
+    # SECCIÓN 2: Por qué es favorito (razones concretas)
     # ──────────────────────────────────────────────
     st.markdown("---")
-    st.markdown("### 📊 Factores Clave")
+    st.markdown("### 📊 ¿Por qué es favorito?")
 
+    factores_a = ctx.get("factores_a", {})
+    factores_b = ctx.get("factores_b", {})
     elo_diff = elo_a - elo_b
-    factors = []
 
-    if abs(elo_diff) > 50:
-        fav_elo = eq_a if elo_diff > 0 else eq_b
-        factors.append(("Ventaja de Elo", fav_elo, f"+{abs(elo_diff):.0f} pts"))
-    else:
-        factors.append(("Elo parejo", "—", f"Dif: {elo_diff:.0f}"))
+    def _factor_card(label: str, val_a: float, val_b: float,
+                     fmt: str = ".3f", higher_is_better: bool = True) -> str:
+        fav = eq_a if (val_a > val_b) == higher_is_better else eq_b
+        delta = val_a - val_b
+        color = "#2563eb" if fav == eq_a else "#1e3a6a"
+        fav_short = fav.split()[-1]
+        return (
+            f'<div style="background:rgba(255,255,255,0.05);padding:0.8rem 0.9rem;'
+            f'border-radius:10px;border:1px solid rgba(255,255,255,0.1);">'
+            f'<div style="font-size:0.7rem;color:#888;margin-bottom:0.3rem;">{label}</div>'
+            f'<div style="display:flex;justify-content:space-between;align-items:baseline;">'
+            f'<span style="font-size:0.95rem;font-weight:700;">{val_a:{fmt}}</span>'
+            f'<span style="font-size:0.75rem;color:{color};font-weight:600;">'
+            f'▶ {fav_short}</span>'
+            f'<span style="font-size:0.95rem;font-weight:700;">{val_b:{fmt}}</span>'
+            f'</div>'
+            f'<div style="font-size:0.68rem;color:#666;margin-top:0.15rem;">'
+            f'{eq_a.split()[-1]} vs {eq_b.split()[-1]} · dif {delta:+{fmt}}</div>'
+            f'</div>'
+        )
 
-    rest_home = ml_info.get("rest_home", 3)
-    rest_visitor = ml_info.get("rest_visitor", 3)
-    if rest_home != rest_visitor:
-        fav_rest = eq_b if rest_home > rest_visitor else eq_a
-        factors.append(("Descanso", fav_rest, f"+{abs(rest_home - rest_visitor)} día(s)"))
+    # Elo
+    elo_card = _factor_card("⚡ Elo Rating", elo_a, elo_b, ".0f", True)
 
-    if is_ml:
-        factors.append(("Modelo", modelo_label, "104 features"))
-    factors.append(("Localía", eq_b, "+3-5% típico"))
+    # 4 Factores
+    petc_card = _factor_card("🎯 % Tiro Efectivo (eFG%)",
+                              factores_a.get("petc", 0), factores_b.get("petc", 0), ".3f", True)
+    tp_card   = _factor_card("🔄 Tasa de Pérdidas (TOV%)",
+                              factores_a.get("tp", 0), factores_b.get("tp", 0), ".3f", False)
+    pro_card  = _factor_card("🏀 Reb. Ofensivo (ORB%)",
+                              factores_a.get("pro", 0), factores_b.get("pro", 0), ".3f", True)
+    ttl_card  = _factor_card("🆓 Tiros Libres (FTR)",
+                              factores_a.get("ttl", 0), factores_b.get("ttl", 0), ".3f", True)
 
-    col_factors = st.columns(min(len(factors), 4))
-    for i, (label, value, detail) in enumerate(factors):
-        with col_factors[i]:
+    # Subtítulo visitante / local
+    st.markdown(
+        f'<div style="display:flex;justify-content:space-between;'
+        f'font-size:0.72rem;color:#666;margin-bottom:0.4rem;">'
+        f'<span>← {eq_a} (visitante)</span><span>{eq_b} (local) →</span></div>',
+        unsafe_allow_html=True,
+    )
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        st.markdown(elo_card, unsafe_allow_html=True)
+        st.markdown(pro_card, unsafe_allow_html=True)
+    with c2:
+        st.markdown(petc_card, unsafe_allow_html=True)
+        st.markdown(ttl_card, unsafe_allow_html=True)
+    with c3:
+        st.markdown(tp_card, unsafe_allow_html=True)
+        if is_ml:
+            baseline_a = round(ctx["prob_a"] * 100, 1)
+            baseline_b = round((1 - ctx["prob_a"]) * 100, 1)
             st.markdown(
-                f"""<div style="background:rgba(255,255,255,0.05);padding:0.75rem;
-                    border-radius:0.5rem;border:1px solid rgba(255,255,255,0.1);text-align:center;">
-                    <div style="font-size:0.72rem;color:#888;margin-bottom:0.2rem;">{label}</div>
-                    <div style="font-size:0.88rem;font-weight:600;color:#fff;">{value}</div>
-                    <div style="font-size:0.68rem;color:#666;">{detail}</div>
-                </div>""",
+                f'<div style="background:rgba(255,255,255,0.03);padding:0.8rem 0.9rem;'
+                f'border-radius:10px;border:1px solid rgba(255,255,255,0.07);">'
+                f'<div style="font-size:0.7rem;color:#888;margin-bottom:0.3rem;">'
+                f'📐 Referencia 4F+Elo</div>'
+                f'<div style="font-size:0.85rem;font-weight:600;">'
+                f'{eq_a.split()[-1]} {baseline_a}%'
+                f'<span style="color:#444;"> / </span>'
+                f'{eq_b.split()[-1]} {baseline_b}%</div>'
+                f'<div style="font-size:0.68rem;color:#555;margin-top:0.1rem;">'
+                f'sin historial de forma</div>'
+                f'</div>',
                 unsafe_allow_html=True,
             )
-
-    # ──────────────────────────────────────────────
-    # SECCIÓN 3: Referencia Baseline (solo si hay modelo ML)
-    # ──────────────────────────────────────────────
-    if is_ml:
-        baseline_a = round(ctx["prob_a"] * 100, 1)
-        baseline_b = round((1 - ctx["prob_a"]) * 100, 1)
-        st.markdown(
-            f'<div style="margin-top:0.75rem;padding:0.6rem 1rem;border-radius:6px;'
-            f'background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.07);">'
-            f'<span style="font-size:0.72rem;color:#666;">Referencia Baseline 4F+Elo: &nbsp;</span>'
-            f'<span style="font-size:0.8rem;color:#999;">{eq_a.split()[-1]} '
-            f'<strong>{baseline_a}%</strong></span>'
-            f'<span style="color:#444;"> / </span>'
-            f'<span style="font-size:0.8rem;color:#999;">{eq_b.split()[-1]} '
-            f'<strong>{baseline_b}%</strong></span>'
-            f'</div>',
-            unsafe_allow_html=True,
-        )
+        else:
+            st.markdown(
+                f'<div style="background:rgba(255,255,255,0.03);padding:0.8rem 0.9rem;'
+                f'border-radius:10px;border:1px solid rgba(255,255,255,0.07);">'
+                f'<div style="font-size:0.7rem;color:#888;margin-bottom:0.2rem;">🏠 Ventaja Local</div>'
+                f'<div style="font-size:0.85rem;font-weight:600;">{eq_b.split()[-1]}</div>'
+                f'<div style="font-size:0.68rem;color:#555;">+3-5% histórico</div>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
 
     # ──────────────────────────────────────────────
     # SECCIÓN 4: Predicción en Vivo
@@ -1929,21 +1960,49 @@ def _render_tab_prediction(ctx):
             live_stats_model = get_live_model_stats()
             q_key = f"Q{quarter_sel}"
             acc_live = live_stats_model.get(q_key, {}).get("accuracy", 0)
+
             st.markdown(
-                _prob_bar_html(eq_a, live_prob_a * 100, eq_b, live_prob_b * 100, height="40px"),
+                _prob_bar_html(eq_a, live_prob_a * 100, eq_b, live_prob_b * 100, height="44px"),
                 unsafe_allow_html=True,
             )
-            delta_a = live_prob_a - prob_a_pct / 100
-            delta_b = live_prob_b - prob_b_pct / 100
-            col_la, col_lb = st.columns(2)
-            with col_la:
-                st.caption(f"{eq_a.split()[-1]}: {live_prob_a:.0%} "
-                           f"({'↑' if delta_a > 0 else '↓'}{abs(delta_a)*100:.0f}pp vs pre-partido)")
-            with col_lb:
-                st.caption(f"{eq_b.split()[-1]}: {live_prob_b:.0%} "
-                           f"({'↑' if delta_b > 0 else '↓'}{abs(delta_b)*100:.0f}pp vs pre-partido)")
-            if acc_live:
-                st.caption(f"Modelo Q{quarter_sel}: {acc_live:.1%} accuracy")
+
+            delta_a = (live_prob_a - prob_a_pct / 100) * 100
+            delta_b = (live_prob_b - prob_b_pct / 100) * 100
+            score_diff = visitor_live_score - home_live_score  # visitante - local
+            fg_diff = live_fg_visitor - live_fg_home
+
+            # Razones del favorito live
+            live_fav = eq_a if live_prob_a > live_prob_b else eq_b
+            reasons = []
+            if abs(score_diff) >= 5:
+                leader = eq_a if score_diff > 0 else eq_b
+                reasons.append(f"▸ <b>{leader.split()[-1]}</b> gana por {abs(score_diff)} puntos")
+            if abs(fg_diff) >= 0.04:
+                better_fg = eq_a if fg_diff > 0 else eq_b
+                reasons.append(f"▸ <b>{better_fg.split()[-1]}</b> mejor FG% "
+                                f"({live_fg_visitor:.0%} vs {live_fg_home:.0%})")
+            if abs(elo_a - elo_b) > 80:
+                elo_lead = eq_a if elo_a > elo_b else eq_b
+                reasons.append(f"▸ Elo: <b>{elo_lead.split()[-1]}</b> "
+                                f"(+{abs(elo_a - elo_b):.0f})")
+            if not reasons:
+                reasons.append("▸ Partido muy parejo en todos los factores")
+
+            reasons_html = " &nbsp;·&nbsp; ".join(reasons)
+            acc_txt = f" · modelo Q{quarter_sel}: {acc_live:.0%}" if acc_live else ""
+            st.markdown(
+                f'<div style="margin-top:0.5rem;display:flex;justify-content:space-between;'
+                f'align-items:center;flex-wrap:wrap;gap:0.5rem;">'
+                f'<div style="font-size:0.8rem;color:#bbb;">{reasons_html}</div>'
+                f'<div style="font-size:0.72rem;color:#666;">'
+                f'{eq_a.split()[-1]} {live_prob_a:.0%} '
+                f'({"↑" if delta_a > 0 else "↓"}{abs(delta_a):.0f}pp)'
+                f'&nbsp;&nbsp;{eq_b.split()[-1]} {live_prob_b:.0%} '
+                f'({"↑" if delta_b > 0 else "↓"}{abs(delta_b):.0f}pp)'
+                f'{acc_txt}</div>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
 
     # ──────────────────────────────────────────────
     # SECCIÓN 5: Métricas del Modelo (expander)

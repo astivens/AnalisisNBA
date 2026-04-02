@@ -27,8 +27,13 @@ def cargar_modelo(ruta="data/model_produccion.joblib"):
         import joblib
     except ImportError:
         return None, None
-    if not Path(ruta).exists():
+    # Resolver ruta absoluta relativa al directorio raíz del proyecto
+    ruta_path = Path(ruta)
+    if not ruta_path.is_absolute():
+        ruta_path = Path(__file__).resolve().parent.parent / ruta
+    if not ruta_path.exists():
         return None, None
+    ruta = str(ruta_path)
     modelo = joblib.load(ruta)
     _MODELO_CACHE = modelo
     meta_path = ruta.replace(".joblib", "_metadata.json")
