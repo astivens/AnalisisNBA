@@ -158,7 +158,7 @@ def obtener_datos_nba(temporada='2023-24', usar_persistencia=True):
     Returns:
         pd.DataFrame: DataFrame con los datos de los equipos procesados
     """
-    # Priorizar BD si hay datos guardados (carga mucho más rápida)
+    # 1. Priorizar BD si hay datos guardados (carga rápida)
     if usar_persistencia:
         try:
             from utils.database import get_db_manager
@@ -169,7 +169,17 @@ def obtener_datos_nba(temporada='2023-24', usar_persistencia=True):
         except Exception:
             pass
 
-    # Método 1: Intentar con requests directo
+    # 2. Intentar JSON local antes de ir a la API (evita 15-30 s de timeout en cloud)
+    if usar_persistencia:
+        try:
+            from utils.persistence import cargar_estadisticas_equipos
+            df_json = cargar_estadisticas_equipos(temporada)
+            if not df_json.empty:
+                return df_json
+        except Exception:
+            pass
+
+    # 3. Intentar con requests directo (stats.nba.com, puede fallar en cloud)
     session = requests.Session()
     retry_strategy = Retry(
         total=RETRY_TOTAL,
@@ -248,106 +258,50 @@ def obtener_datos_nba(temporada='2023-24', usar_persistencia=True):
         
     except Exception as e:
         session.close()
-        
-        # Método 2: Usar nba_api como alternativa
+
+        # Método 2: nba_api (también puede fallar en cloud)
         if NBA_API_AVAILABLE:
             try:
-                st.info("Intentando método alternativo con nba_api...")
-                
-                # Obtener estadísticas base (incluyendo datos para 4 Factores)
                 stats_base = leaguedashteamstats.LeagueDashTeamStats(
                     league_id_nullable=NBA_LEAGUE_ID,
                     measure_type_detailed_defense='Base',
                     per_mode_detailed='PerGame',
                     season=temporada,
                     season_type_all_star=NBA_DEFAULT_SEASON_TYPE,
-                    timeout=NBA_API_TIMEOUT
+                    timeout=NBA_API_TIMEOUT,
                 )
                 df_base = stats_base.get_data_frames()[0]
-                
-                # Obtener estadísticas avanzadas (PACE, Ratings)
+
                 stats_advanced = leaguedashteamstats.LeagueDashTeamStats(
                     league_id_nullable=NBA_LEAGUE_ID,
                     measure_type_detailed_defense='Advanced',
                     per_mode_detailed='PerGame',
                     season=temporada,
                     season_type_all_star=NBA_DEFAULT_SEASON_TYPE,
-                    timeout=NBA_API_TIMEOUT
+                    timeout=NBA_API_TIMEOUT,
                 )
                 df_advanced = stats_advanced.get_data_frames()[0]
-                
-                # Seleccionar columnas necesarias (incluyendo las de 4 Factores)
-                columnas_base = ['TEAM_ID', 'TEAM_NAME', 'GP', 'W', 'L', 'W_PCT', 'AST', 'TOV', 'FG3_PCT',
-                                 'FGM', 'FGA', 'FG3M', 'FG3A', 'FTM', 'FTA', 'OREB', 'DREB']
-                columnas_base_disponibles = [col for col in columnas_base if col in df_base.columns]
-                
+
+                columnas_base = [
+                    'TEAM_ID', 'TEAM_NAME', 'GP', 'W', 'L', 'W_PCT', 'AST', 'TOV',
+                    'FG3_PCT', 'FGM', 'FGA', 'FG3M', 'FG3A', 'FTM', 'FTA', 'OREB', 'DREB',
+                ]
                 columnas_advanced = ['TEAM_ID', 'PACE', 'E_OFF_RATING', 'E_DEF_RATING']
-                columnas_advanced_disponibles = [col for col in columnas_advanced if col in df_advanced.columns]
-                
-                # Combinar ambos DataFrames usando TEAM_ID como clave
                 df_nba = pd.merge(
-                    df_base[columnas_base_disponibles],
-                    df_advanced[columnas_advanced_disponibles],
+                    df_base[[c for c in columnas_base if c in df_base.columns]],
+                    df_advanced[[c for c in columnas_advanced if c in df_advanced.columns]],
                     on='TEAM_ID',
-                    how='inner'
+                    how='inner',
                 )
-                
-                st.success("Datos obtenidos usando nba_api")
-            except Exception as e2:
-                st.error(f"Ambos métodos fallaron. Error en nba_api: {type(e2).__name__}: {e2}")
-                st.error(f"Error inicial en requests: {type(e).__name__}")
-                # Intentar cargar datos guardados como último recurso
-                if usar_persistencia:
-                    try:
-                        from utils.database import get_db_manager
-                        db = get_db_manager()
-                        df_nba = db.cargar_equipos(temporada)
-                        if not df_nba.empty:
-                            st.warning("Usando datos guardados debido a error en API")
-                            return df_nba
-                    except Exception:
-                        pass
-                    # Intentar JSON independientemente de si la BD devolvió vacío o lanzó excepción
-                    try:
-                        from utils.persistence import cargar_estadisticas_equipos
-                        df_nba = cargar_estadisticas_equipos(temporada)
-                        if not df_nba.empty:
-                            st.warning("Usando datos guardados (JSON) debido a error en API")
-                            return df_nba
-                    except Exception:
-                        pass
-                    # Último recurso: calcular stats desde los partidos almacenados
-                    df_nba = _calcular_stats_desde_partidos(temporada)
-                    if not df_nba.empty:
-                        st.warning("Estadísticas calculadas desde historial de partidos (sin acceso a API)")
-                        return df_nba
-                return pd.DataFrame()
+            except Exception:
+                # Último recurso: calcular desde historial de partidos almacenados
+                df_nba = _calcular_stats_desde_partidos(temporada)
+                if df_nba.empty:
+                    return pd.DataFrame()
         else:
-            st.error(f"Error al obtener datos. Causa: {type(e).__name__}: {e}")
-            if usar_persistencia:
-                try:
-                    from utils.database import get_db_manager
-                    db = get_db_manager()
-                    df_nba = db.cargar_equipos(temporada)
-                    if not df_nba.empty:
-                        st.warning("Usando datos guardados debido a error en API")
-                        return df_nba
-                except Exception:
-                    pass
-                try:
-                    from utils.persistence import cargar_estadisticas_equipos
-                    df_nba = cargar_estadisticas_equipos(temporada)
-                    if not df_nba.empty:
-                        st.warning("Usando datos guardados (JSON) debido a error en API")
-                        return df_nba
-                except Exception:
-                    pass
-            st.info("Tip: Instala nba_api ejecutando: pip install nba-api")
             df_nba = _calcular_stats_desde_partidos(temporada)
-            if not df_nba.empty:
-                st.warning("Estadísticas calculadas desde historial de partidos (sin acceso a API)")
-                return df_nba
-            return pd.DataFrame()
+            if df_nba.empty:
+                return pd.DataFrame()
     
     # Guardar datos obtenidos si está habilitada la persistencia
     if usar_persistencia and not df_nba.empty:
