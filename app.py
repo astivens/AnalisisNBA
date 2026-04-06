@@ -1796,15 +1796,15 @@ def _render_tab_prediction(ctx):
     # Elo
     elo_card = _factor_card("⚡ Elo Rating", elo_a, elo_b, ".0f", True)
 
-    # 4 Factores
+    # 4 Factores (claves en mayúsculas según calcular_cuatro_factores_equipo)
     petc_card = _factor_card("🎯 % Tiro Efectivo (eFG%)",
-                              factores_a.get("petc", 0), factores_b.get("petc", 0), ".3f", True)
+                              factores_a.get("PETC", 0), factores_b.get("PETC", 0), ".3f", True)
     tp_card   = _factor_card("🔄 Tasa de Pérdidas (TOV%)",
-                              factores_a.get("tp", 0), factores_b.get("tp", 0), ".3f", False)
+                              factores_a.get("TP", 0), factores_b.get("TP", 0), ".3f", False)
     pro_card  = _factor_card("🏀 Reb. Ofensivo (ORB%)",
-                              factores_a.get("pro", 0), factores_b.get("pro", 0), ".3f", True)
+                              factores_a.get("PRO", 0), factores_b.get("PRO", 0), ".3f", True)
     ttl_card  = _factor_card("🆓 Tiros Libres (FTR)",
-                              factores_a.get("ttl", 0), factores_b.get("ttl", 0), ".3f", True)
+                              factores_a.get("TTL", 0), factores_b.get("TTL", 0), ".3f", True)
 
     # Subtítulo visitante / local
     st.markdown(
